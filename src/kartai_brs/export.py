@@ -18,7 +18,7 @@ from .requirements import APPROVED, PENDING, REJECTED, Requirement
 COLUMNS = ["ReqID", "Text", "ExportType", "Feature", "Source", "Safety", "HwSwCommon", "VerMethodLevel", "AccTestCriteria",
            "Rationale", "Status", "Priority", "RiskLvl", "Risk", "KeyParam", "Notes", "Links"]
 TBD = "TBD"
-MATRIX_SECTION = "10"
+MATRIX_SECTION, ARCHITECTURE_SECTION = "10", "3.1"
 _WIDTHS = {"ReqID": 11, "Text": 80, "ExportType": 13, "Status": 11, "Notes": 50, "VerMethodLevel": 16, "AccTestCriteria": 16}
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
@@ -30,6 +30,11 @@ _T = {
     "waiting": ("Draft: {n} of {total} requirements are not approved yet; they are marked (Draft).",
                 "Taslak: {total} gereksinimin {n} tanesi henüz onaylanmadı; bunlar (Taslak) olarak işaretlidir."),
     "draft": ("(Draft)", "(Taslak)"),
+    "figure": ("The main blocks, the connectors and the interfaces between them are shown in the figure \"{cap}\". Red arrows are "
+               "power entering or leaving the board; the other lines are signals without a stated direction.",
+               "Ana bloklar, konnektörler ve aralarındaki arayüzler \"{cap}\" şeklinde gösterilmiştir. Kırmızı oklar karta giren "
+               "ya da karttan çıkan beslemedir; öbür çizgiler yönü belirtilmeyen sinyallerdir."),
+    "figure_cap": ("{board} Block Diagram", "{board} Blok Şeması"),
     "matrix": ("The verification method and the acceptance test criteria of each requirement are listed in the table \"{cap}\".",
                "Her gereksinimin doğrulama yöntemi ve kabul testi ölçütü \"{cap}\" tablosunda listelenir."),
     "matrix_cap": ("Verification and Acceptance Test Criteria", "Doğrulama ve Kabul Testi Ölçütleri"),
@@ -48,6 +53,13 @@ def clean(text) -> str:
 
 
 @dataclass
+class Figure:
+    png: bytes
+    width: float                     # çizim birimi; yalnız en boy oranı ve yön seçimi için
+    height: float
+
+
+@dataclass
 class Item:
     """Belgedeki bir satır: başlık, madde ya da bilgi metni."""
     kind: str                        # Heading | Requirement | Information
@@ -58,6 +70,7 @@ class Item:
     table: list[list[str]] = field(default_factory=list)
     notes: str = ""
     status: str = ""
+    figure: Figure | None = None
 
 
 @dataclass
@@ -87,7 +100,8 @@ def _notes(r: Requirement) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def build_document(board: str, outline: list[Section], requirements: list[Requirement], lang: str = "en") -> Document:
+def build_document(board: str, outline: list[Section], requirements: list[Requirement], lang: str = "en",
+                   figure: Figure | None = None) -> Document:
     items: list[Item] = []
     matrix: list[list[str]] = []
     number = 0
@@ -113,12 +127,17 @@ def build_document(board: str, outline: list[Section], requirements: list[Requir
                               table=[_t("matrix_head", lang), *matrix], status="Draft"))
         elif empty and section.source:
             items.append(Item("Information", TBD, status="Draft"))
+        if section.number == ARCHITECTURE_SECTION and figure:
+            cap = _t("figure_cap", lang).format(board=board)
+            items.append(Item("Information", _t("figure", lang).format(cap=cap), caption=cap, notes="Netlist", status="Draft",
+                              figure=figure))
     return Document(board, lang, items, unplaced(outline, requirements))
 
 
 # --- Excel -------------------------------------------------------------------
 def excel_bytes(doc: Document) -> bytes:
     from openpyxl import Workbook
+    from openpyxl.drawing.image import Image
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
@@ -158,6 +177,13 @@ def excel_bytes(doc: Document) -> bytes:
                     put(tables, r, c, value, font=white if header else None, fill=head_fill if header else None)
                     widths[c] = min(max(widths.get(c, 12), len(str(value)) + 2), 60)
             at += len(item.table) + 2
+        if item.figure:
+            sheet = book.create_sheet("Diagram")
+            sheet.cell(1, 1, clean(item.caption)).font = bold
+            image = Image(BytesIO(item.figure.png))
+            image.width, image.height = item.figure.width, item.figure.height
+            sheet.add_image(image, "A3")
+            notes = f"{notes}\nDiagram!A1"
         values |= {"ReqID": item.req_id, "Text": item.text, "ExportType": item.kind, "Status": item.status, "Notes": notes}
         heading = item.kind == "Heading"
         for c, name in enumerate(COLUMNS, 1):
@@ -180,6 +206,7 @@ def excel_bytes(doc: Document) -> bytes:
 # --- Word --------------------------------------------------------------------
 def word_bytes(doc: Document) -> bytes:
     from docx import Document as new_document
+    from docx.enum.section import WD_ORIENT, WD_SECTION
     from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_COLOR_INDEX
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
@@ -226,6 +253,28 @@ def word_bytes(doc: Document) -> bytes:
                 if r == 0:
                     cell._tc.get_or_add_tcPr().append(element("w:shd", val="clear", color="auto", fill="D9E2F3"))
         word.add_paragraph().paragraph_format.space_after = Pt(4)
+
+    def turn_page(landscape: bool) -> None:
+        part = word.add_section(WD_SECTION.NEW_PAGE)
+        part.orientation = WD_ORIENT.LANDSCAPE if landscape else WD_ORIENT.PORTRAIT
+        part.page_width, part.page_height = (Cm(29.7), Cm(21)) if landscape else (Cm(21), Cm(29.7))
+
+    def add_figure(item: Item) -> None:
+        """Geniş şema yatay sayfaya konur."""
+        f = item.figure
+        wide = f.width > 1.2 * f.height
+        if wide:
+            turn_page(True)
+        room = (25.2, 13.8) if wide else (16.5, 21)
+        width = min(room[0], room[1] * f.width / f.height)
+        p = word.add_paragraph()
+        p.alignment, p.paragraph_format.keep_with_next = WD_ALIGN_PARAGRAPH.CENTER, True
+        p.add_run().add_picture(BytesIO(f.png), width=Cm(width))
+        cap = word.add_paragraph()
+        cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        cap.add_run(clean(item.caption)).bold = True
+        if wide:
+            turn_page(False)
 
     word = new_document()
     page = word.sections[0]
@@ -276,6 +325,8 @@ def word_bytes(doc: Document) -> bytes:
         add_text(p, item.text)
         if item.req_id and item.status != "Approved":
             p.add_run(f" {_t('draft', doc.lang)}").italic = True
+        if item.figure:
+            add_figure(item)
         if item.table:
             p.paragraph_format.keep_with_next = True
             cap = word.add_paragraph()

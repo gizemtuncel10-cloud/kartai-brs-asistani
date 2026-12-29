@@ -47,6 +47,12 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 - İçeriği olmayan bölüme TBD yazılır. 10. bölümün matrisi maddelerden çıkar; yöntem ve ölçüt TBD.
 - Başlığı belgede olmayan madde yazılmaz, Çıktı ekranı bunu söyler.
 
+## Blok şeması (`diagram.py`, kullanıcı isteği)
+- 3.1'e konur: konnektörler, seçili 3.x blokları ve aralarındaki arayüzler. Netlistten kodla çizilir, model karışmaz.
+- Arayüz adı net adından (CAN, SPI, RS-422…); tanınmayan tek sinyal kendi adıyla, çoğu "n signals" diye yazılır.
+- Seri direnç/ferrit/sigortadan geçilir (`facts.py` kuralı), kondansatörden geçilmez. Yalnız karta giren ve karttan çıkan
+  besleme okludur; sinyallerin yönü ve iç raylar gösterilmez.
+
 ## Açık sorular
 - Şablonun gerçek sütun adları (metin sütunu şimdilik "Text"), sabit değerleri ve madde no biçimi nedir?
 - Madde sayısı şablondaki boş satırlara uydurulsun mu? (öneri: hayır)
@@ -54,4 +60,4 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 
 ## Durum
 - Hazır: ayarlar, girdi, başlıklar, kart tabloları, modelle yazım, inceleme, taslağın saklanması, Excel ve Word çıktısı.
-- Sırada: örnek BRS'nin okunması; 3.1 blok şeması, 4. bölümde ortak sıcaklık aralığı.
+- Sırada: örnek BRS'nin okunması; 4. bölümde ortak sıcaklık aralığı.

@@ -12,7 +12,13 @@ def pytest_sessionfinish(session, exitstatus):
     yield
     if sys.platform == "win32":
         sys.stdout.flush()
-        os._exit(int(session.exitstatus))
+        sys.stderr.flush()
+        # os._exit de DLL'leri kapatırken çökebildi (33 test geçtikten sonra "access violation"): süreç doğrudan sonlandırılır.
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.TerminateProcess.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+        kernel.TerminateProcess(kernel.GetCurrentProcess(), int(session.exitstatus))
 
 
 @pytest.fixture(autouse=True)

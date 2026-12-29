@@ -236,6 +236,17 @@ def test_every_button_and_file_dialog(server, files, monkeypatch):
         click(op.button)
         wait(lambda: op._task is None, 15000)
         assert sorted(p.suffix for p in out.iterdir()) == [".docx", ".xlsx"], op.result.text()
+        def see(d):
+            assert d.windowTitle() == "Blok şeması" and d.picture.pixmap().width() > 300
+            d.accept()
+        # Şema arka planda çizilir, pencere sonra açılır; exec() olay döngüsünde beklenir.
+        shown = []
+        timer = QTimer()
+        timer.timeout.connect(lambda: app.activeModalWidget() and (see(app.activeModalWidget()), shown.append(1)))
+        timer.start(20)
+        click(op.diagram_button)
+        wait(lambda: shown)
+        timer.stop()
         opened = []
         monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(Path(url.toLocalFile())))
         click(op.open_button)

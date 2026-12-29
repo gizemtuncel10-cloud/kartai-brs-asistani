@@ -3,19 +3,41 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QGroupBox, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from ...config import AppConfig, save_config
-from ...export import build_document, export, unplaced
+from ...diagram import build_diagram, render_png
+from ...export import Figure, build_document, export, unplaced
 from ...requirements import APPROVED, REJECTED
 from .. import theme
 from ..state import AppState
 from ..widgets import PageHeader, set_status, status_label
 from ..workers import BackgroundTask
+
+
+def _figure(board, outline, lang) -> Figure | None:
+    d = build_diagram(board, outline, lang)
+    return Figure(*render_png(d)) if d.nodes else None
+
+
+class DiagramDialog(QDialog):
+    def __init__(self, figure: Figure, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Blok şeması")
+        self.resize(1200, 640)
+        self.picture = QLabel()
+        self.picture.setAlignment(Qt.AlignCenter)
+        pixmap = QPixmap()
+        pixmap.loadFromData(figure.png)
+        self.picture.setPixmap(pixmap.scaledToWidth(max(int(figure.width), 1), Qt.SmoothTransformation))
+        area = QScrollArea()
+        area.setWidget(self.picture)
+        area.setWidgetResizable(True)
+        QVBoxLayout(self).addWidget(area)
 
 
 class OutputPage(QWidget):
@@ -53,6 +75,10 @@ class OutputPage(QWidget):
         line = QHBoxLayout()
         line.addWidget(self.button)
         line.addWidget(self.open_button)
+        self.diagram_button = QPushButton("Blok şemasını göster")
+        self.diagram_button.setToolTip("Başlıklar ekranındaki seçili bloklar ve konnektörler; Word ve Excel'e 3.1'de eklenir")
+        self.diagram_button.clicked.connect(lambda: self.show_diagram())
+        line.addWidget(self.diagram_button)
         line.addStretch(1)
         lay.addLayout(line)
         self.status = status_label()
@@ -91,16 +117,18 @@ class OutputPage(QWidget):
         self.button.setEnabled(bool(reqs and self.folder.text() and (self.excel.isChecked() or self.word.isChecked()))
                                and not self._writing and self._task is None)
         self.open_button.setEnabled(bool(self.folder.text()))
+        self.diagram_button.setEnabled(self.state.board is not None and self._task is None)
 
     def start(self) -> None:
         if self._task is not None or self.state.board is None:
             return
-        name, lang = self.state.board.name, self.config.language
+        board, lang = self.state.board, self.config.language
         outline, reqs = deepcopy(self.state.outline), deepcopy(self.state.requirements)
         folder, excel, word = self.config.output_dir, self.config.write_excel, self.config.write_word
 
         def work(_report, token):
-            return export(build_document(name, outline, reqs, lang), folder, excel, word, cancelled=lambda: token.cancelled)
+            doc = build_document(board.name, outline, reqs, lang, _figure(board, outline, lang))
+            return export(doc, folder, excel, word, cancelled=lambda: token.cancelled)
         task = self._task = BackgroundTask(work)
         task.signals.finished.connect(lambda paths: self._end("Yazıldı: " + ", ".join(p.name for p in paths), True))
         task.signals.failed.connect(lambda m: self._end("Dosyalar yazılamadı: " + m.split(": ", 1)[-1], False))
@@ -108,6 +136,22 @@ class OutputPage(QWidget):
         set_status(self.result, "Dosyalar yazılıyor…")
         self.refresh()
         task.start()
+
+    def show_diagram(self) -> None:
+        if self._task is not None or self.state.board is None:
+            return
+        board, outline, lang = self.state.board, deepcopy(self.state.outline), self.config.language
+        task = self._task = BackgroundTask(lambda _r, _t: _figure(board, outline, lang))
+        task.signals.finished.connect(self._show_figure)
+        task.signals.failed.connect(lambda m: self._end("Blok şeması çizilemedi: " + m, False))
+        task.signals.cancelled.connect(lambda: self._end("", None))
+        self.refresh()
+        task.start()
+
+    def _show_figure(self, figure: Figure | None) -> None:
+        self._end("" if figure else "Çizilecek blok ya da konnektör yok.", None)
+        if figure:
+            DiagramDialog(figure, self).exec()
 
     def _end(self, text: str, ok: bool | None) -> None:
         self._task = None

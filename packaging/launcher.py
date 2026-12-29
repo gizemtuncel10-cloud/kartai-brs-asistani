@@ -33,7 +33,8 @@ def self_test() -> int:
 
         from kartai_brs.config import AppConfig
         from kartai_brs.examples import read_examples
-        from kartai_brs.export import build_document, export
+        from kartai_brs.diagram import Diagram, Edge, Node, render_png
+        from kartai_brs.export import Figure, build_document, export
         from kartai_brs.llm.client import ssl_verify
         from kartai_brs.outline import build_outline
         from kartai_brs.ui.main_window import STEP_TITLES, MainWindow
@@ -43,9 +44,10 @@ def self_test() -> int:
         for row in (["Bölüm", "İyi Örnek", "Kötü Örnek"], ["2.2", "a", "b"]):
             book.active.append(row)
         book.save(os.path.join(tmp, "x.xlsx"))
+        figure = Figure(*render_png(Diagram([Node("J1", "J1", "", True), Node("B", "B", column=1)], [Edge("J1", "B", "CAN")])))
         ok = (window.stack.count() == len(STEP_TITLES) and not isinstance(ssl_verify(AppConfig().model), bool)
               and len(read_examples(os.path.join(tmp, "x.xlsx")).examples) == 1
-              and len(export(build_document("X", build_outline(None), []), tmp, True, True)) == 2)
+              and len(export(build_document("X", build_outline(None), [], "en", figure), tmp, True, True)) == 2)
         window.close()
     return 0 if ok else 1
 
