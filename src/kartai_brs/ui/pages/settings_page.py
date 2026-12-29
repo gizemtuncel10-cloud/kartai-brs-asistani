@@ -175,4 +175,4 @@ class SettingsPage(QWidget):
 
     def _test_failed(self, message: str) -> None:
         self.test_button.setEnabled(True)
-        set_status(self.status, message, False)
+        set_status(self.status, message.removeprefix("LLMError: "), False)

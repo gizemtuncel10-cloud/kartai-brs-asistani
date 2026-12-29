@@ -155,7 +155,11 @@ class InputPage(QWidget):
 
     def _board_failed(self, message: str) -> None:
         self.analysis.button.setEnabled(True)
-        set_status(self.analysis.status, _plain(message), False)
+        text = _plain(message)
+        if self.state.board is not None:             # ekrandaki yol, kullanılan kartı göstersin
+            self.analysis.edit.setText(str(self.state.board.path))
+            text += f" Önceki kart kullanılıyor: {self.state.board.name}."
+        set_status(self.analysis.status, text, False)
 
     def load_datasheets(self, folder: str) -> None:
         if self._sheet_task is not None:
@@ -222,7 +226,7 @@ class InputPage(QWidget):
         if not path:
             set_status(self.sample.status, "")
         elif Path(path).is_file():
-            set_status(self.sample.status, "Seçildi. İçeriği yazım aşamasında okunacak.")
+            set_status(self.sample.status, "Seçildi, ama bu sürüm dosyanın içeriğini henüz okumuyor; BRS'yi etkilemez.")
         else:
             set_status(self.sample.status, "Dosya bulunamadı.", False)
 
