@@ -55,9 +55,18 @@ class BoardFacts:
             if c.get("populated", True) and len(c.get("pins") or []) == 2 and len(set(nets)) == 2:
                 self._two_pin[nets[0]].append((ref, nets[1]))
                 self._two_pin[nets[1]].append((ref, nets[0]))
+        self.reference_connectors = {str(c["refdes"]) for c in board.connectors if self._is_reference(c)}
         self.external = self._external()
         self.dividers = self._dividers()
         self.senses = self._senses()
+
+    @staticmethod
+    def _is_reference(c: dict) -> bool:
+        """JTAG/debug konnektörü ya da LED'li RJ45: üzerindeki besleme pini yük beslemek için değildir."""
+        text = fold(f"{c.get('type') or ''} {c.get('description') or ''} {c.get('mpn') or ''}")
+        nets = [str(p.get("net") or "") for p in c.get("pins") or []]
+        return bool(re.search(r"jtag|debug|\bswd\b|program|rj-?45|magjack", text)) \
+            or len(nets) <= 14 and any(re.search(r"JTAG|SWDIO|SWCLK|(^|_)TCK(_|$)", n, re.I) for n in nets)
 
     # --- parçalar ----------------------------------------------------------
     def ohm(self, ref: str) -> float | None:
@@ -201,6 +210,11 @@ class BoardFacts:
                 else:
                     found.append(t["source"])
             return found
+        feeds = defaultdict(list)                                # ray -> ondan üretilen raylar
+        for t in (self.board.doc.get("test_knowledge") or {}).get("power_tree_code") or []:
+            kind = fold(str(t.get("source_kind") or ""))
+            if t.get("input_rail") and t.get("rail") != t.get("input_rail") and "filtre" not in kind and "konnektor" not in kind:
+                feeds[t["input_rail"]].append(str(t["rail"]).lstrip("/"))
         out = []
         for net, r in self.rails.items():
             if net in self.grounds:
@@ -209,12 +223,17 @@ class BoardFacts:
             from_connector = [t for t in sources if "konnektor" in fold(str(t.get("source_kind") or ""))]
             made = [t for t in sources if t not in from_connector]
             ext = sorted(set(self.external.get(net, [])), key=natural)
+            reference = [p for p in ext if p.split(" ")[0].rpartition(".")[0] in self.reference_connectors]
+            if reference and (makers(net) or len(reference) < len(ext)):      # debug konnektöründeki besleme pini çıkış değil, referanstır
+                ext = [p for p in ext if p not in reference]
             role = "board_input" if ext and not makers(net) else "board_output" if ext else "internal"
             out.append({
                 "net": net, "voltage": fmt(r.get("nominal_voltage"), "V") or "TBD", "role": role,
                 "connector_pins": ext[:8],
                 "produced_by": [{"part": t["source"], "from_rail": t.get("input_rail"), "how": t.get("expression")}
-                                for t in made]})
+                                for t in made],
+                **({"reference_pins": reference} if reference else {}),
+                **({"also_feeds": list(dict.fromkeys(feeds[net]))} if feeds.get(net) else {})})
         return out
 
     def exists(self, ref: str) -> bool:

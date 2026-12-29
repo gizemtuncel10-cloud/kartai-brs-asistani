@@ -134,3 +134,15 @@ def test_power_chain_fused_name_and_esd(tmp_path):
     d = build_diagram(board, build_outline(board))
     assert {(e.a, e.b): e.label for e in d.edges if e.power} == {("J1", "Protection"): "VIN", ("Protection", "Converter"): "VP"}
     assert {(e.a, e.b) for e in d.edges if not e.power} == {("J2", "USB Port"), ("Processor", "USB Port")}
+
+
+def test_logic_side_of_transceiver_is_not_named_as_the_bus(tmp_path):
+    def part(ref, cat, *nets):
+        return {"refdes": ref, "category": cat, "populated": True, "pins": [{"pin": str(i), "net": n} for i, n in enumerate(nets, 1)]}
+    board = Board(tmp_path / "b.json", {
+        "meta": {"board_name": "S"}, "verified_rails": [],
+        "blocks": [{"block_id": "B1", "name": "RS-422 Transmitter", "kind": "functional", "components": ["U1"]}],
+        "components": [part("J1", "connector", "TX_1", "TX_2", "DRV_EN"), part("J2", "connector", "TX1_P", "TX1_N"),
+                       part("U1", "ic", "TX_1", "TX_2", "DRV_EN", "TX1_P", "TX1_N")]})
+    d = build_diagram(board, build_outline(board))
+    assert {e.a: e.label for e in d.edges} == {"J1": "3 signals", "J2": "RS-422"}

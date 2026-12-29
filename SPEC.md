@@ -35,6 +35,10 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 - Hesap kodda: gerilim bölücüden koruma/etkinleştirme seviyesi, akım algılama direncinden akım sınırı ("hesaplandı, onaylayın").
 - Denetim: birimli her sayı verilen kart verisinde olmalı; örnekten kopyalanan değer, kalan yer tutucu, belirsiz ifade, kartta
   olmayan parça ya da sinyal aralığı (`AD_[0:5]`), örnekteki kart/konnektör adı, İngilizce maddede Türkçe metin düzeltme turuna gider (en fazla 3), düzelmezse maddede "Düzeltin: …" işareti kalır, metin değiştirilmez.
+- Kart seviyesi denetimler (`limits.py`): dayanım maddesi hattaki bütün parçaların gerilim sınırına uymalı; konnektörle entegre
+  arasında seri direnç varsa giriş eşiği, dönüştürücü başka dönüştürücüyü de besliyorsa akım, verisi olmayan LED/kesme davranışı ve
+  aynı başlıktaki benzer madde işaretlenir. Hiçbir maddede geçmeyen konnektör hatları Yazım ekranında ve Günlük'te listelenir.
+- JTAG/debug konnektöründeki ve LED'li RJ45'teki besleme pini çıkış sayılmaz; yük akımı yazılmaz.
 - Kuralı olmayan fonksiyonel başlıklar kart verisinden genel kalıpla yazılır ve işaretlenir. Kuralı olan başlıkta da kuralların
   değinmediği işlevler (enable, kesme, uyarı hattı…) aynı yolla sorulur; yalnız güç başlıkları bunun dışındadır. 1.1, 1.2, 3.1 metinleri ve 1.4
   kısaltmaları da modelle yazılır. 1.3, 4, 5, 7, 8 bölümleri örnek BRS okununca gelecek.
@@ -48,6 +52,7 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 - Madde no `BRS-001`… belge sırasıyla; çıkarılan madde de numara tüketir, kalanların numarası kaymaz.
 - Excel: başlıklar da satırdır (ExportType "Heading"). Notes: dayanak, kural satırı, onaysızsa kontrol nedeni. Tablolar
   "Tables" sayfasında, yeri Notes'ta. Kaynağı olmayan sütunlar maddelerde TBD (Feature, Source, Safety, HwSwCommon…).
+- 1.3.1 ve 1.3.3'e maddelerde anılan standartlar (MIL-STD, IEEE, ARINC, USB…) kodla listelenir; başlık ve revizyon TBD.
 - İçeriği olmayan bölüme TBD yazılır. 10. bölümün matrisi maddelerden çıkar; yöntem ve ölçüt TBD.
 - Başlığı belgede olmayan madde yazılmaz, Çıktı ekranı bunu söyler.
 

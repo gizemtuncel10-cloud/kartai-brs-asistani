@@ -62,7 +62,7 @@ def fmt(value, unit: str) -> str | None:
             break
     if unit == "V" and abs(value) >= 0.1 or value == 0:
         scale, pre = 1.0, ""
-    return f"{value / scale:.4g} {pre}{unit}"
+    return f"{value / scale:.5g} {pre}{unit}"
 
 
 _PACKAGES = {"0201", "0402", "0603", "0805", "1206", "1210", "1812", "2010", "2512"}

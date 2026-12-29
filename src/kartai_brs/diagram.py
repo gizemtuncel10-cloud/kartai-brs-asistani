@@ -28,6 +28,7 @@ _INTERFACES |= {"MDI": "Ethernet", "TRD": "Ethernet", "GBE": "Ethernet", "GIGE":
 _PREFIX = re.compile(r"(USB|ETHERNET|ETH(?=\d|TX|RX|MDI)|RGMII|SGMII|RMII|GMII|PCIE|SATA|HDMI|LVDS|MDI(?=\d|P|N))")
 # Kondansatör ya da trafo üzerinden bağlanan hızlı arayüzler
 _COUPLED = {"Ethernet", "USB", "SGMII", "PCIe", "SATA", "LVDS", "HDMI", "DisplayPort"}
+_DIFFERENTIAL = {"RS-422", "RS-485", "CAN", "LVDS", "USB", "Ethernet", "MIL-STD-1553", "ARINC 429"}
 _MAGNETIC = ("transform", "trafo", "magnetic", "manyetik", "choke", "common mode", "ortak mod", "balun")
 _ALWAYS_KINDS = {"interface"}        # Başlıklar'da işaretli olmasa da bağlantısı varsa çizilen blok türü
 MAX_LABEL = 26
@@ -170,7 +171,7 @@ def _flows(board: Board, node_of: dict[str, str]) -> set[tuple[str, str]]:
     return out
 
 
-def _block_interface(block: dict) -> str:
+def block_interface(block: dict) -> str:
     """Bloğun adı (yoksa işlevi) tek bir arayüzü anıyorsa o."""
     for key in ("name", "function"):
         text = str(block.get(key) or "").replace("RS-", "RS").replace("ARINC-", "ARINC").replace("MIL-STD-", "MIL")
@@ -240,13 +241,15 @@ def build_diagram(board: Board, outline: list[Section], lang: str = "en") -> Dia
     about: dict[str, set[str]] = defaultdict(set)
     for block in board.blocks:
         s = sections.get(str(block.get("block_id")))
-        if s and (name := _block_interface(block)):
+        if s and (name := block_interface(block)):
             about[s.title].add(name)
     edges = []
     for (a, b), n in links.items():
         names = about[b] if a in connectors else about[a] if b in connectors else set()
         # Konnektörle blok arasındaki hatların hiçbiri adından tanınmıyorsa bloğun arayüzü yazılır.
-        if len(set(n)) > 1 and len(names) == 1 and not any(known.get(x) or interface_name(x) for x in n):
+        # Diferansiyel arayüzde yalnız çift hatlar: transceiver'ın lojik tarafı RS-422 değildir.
+        paired = not names & _DIFFERENTIAL or any(re.search(r"(_[PNABHL]|(?<=[\dD])[PN]|(?<=CAN)[HL]|[+\-])$", x) for x in n)
+        if len(set(n)) > 1 and len(names) == 1 and paired and not any(known.get(x) or interface_name(x) for x in n):
             label = next(iter(names))
         else:
             label = _label(n, lang, known)
@@ -325,7 +328,7 @@ def _place(d: Diagram) -> None:
 
 
 # --- yerleşim ----------------------------------------------------------------
-BOX_W, PORT, STUB, TRACK, GAP, MARGIN, HEAD = 156, 20, 104, 8, 24, 14, 58
+BOX_W, PORT, STUB, TRACK, GAP, MARGIN, HEAD = 150, 21, 112, 8, 22, 10, 58
 
 
 @dataclass
@@ -342,6 +345,7 @@ class Line:
     points: list[tuple[float, float]]
     edge: Edge
     label: tuple[float, float] | None = None     # etiketin sol kenarı, çizginin y'si
+    room: float = STUB                           # etiket payı
     end_arrow: bool = False
     start_arrow: bool = False
 
@@ -425,6 +429,8 @@ def layout(d: Diagram) -> Layout:
     for k, (a, b, _e) in enumerate(pieces):
         gutters[layer[a]].append(k)
     x, xs, track_x = MARGIN, [], {}
+    stubs = {i: min(STUB, max([34.0] + [22 + 7.4 * len(pieces[k][2].label) for k in ks if not pieces[k][0].startswith("\0")]))
+             for i, ks in enumerate(gutters)}                    # etiket payı en uzun etiket kadar
     for i in range(len(columns)):
         xs.append(x)
         x += BOX_W
@@ -437,8 +443,8 @@ def layout(d: Diagram) -> Layout:
                 return (1, abs(y2 - y1))
             return (0, -y1) if y2 > y1 else (0, y1)
         for j, k in enumerate(sorted(gutters[i], key=turn)):
-            track_x[k] = x + STUB + 6 + j * TRACK
-        x += STUB + 12 + len(gutters[i]) * TRACK + 12
+            track_x[k] = x + stubs[i] + 6 + j * TRACK
+        x += stubs[i] + 12 + len(gutters[i]) * TRACK + 12
     boxes = [Box(xs[layer[n]], y0[n], BOX_W, height[n], nodes[n]) for n in nodes]
 
     joined: dict[int, list[tuple[str, str, int]]] = defaultdict(list)
@@ -455,7 +461,7 @@ def layout(d: Diagram) -> Layout:
         label = (points[0][0] + 5, points[0][1])
         if first[0] != e.a:
             points.reverse()
-        lines.append(Line(points, e, label, e.power or e.to_b, e.to_a))
+        lines.append(Line(points, e, label, stubs[layer[first[0]]], e.power or e.to_b, e.to_a))
     width = max([b.x + b.w for b in boxes] + [p[0] for li in lines for p in li.points], default=0) + MARGIN
     return Layout(width, tall + 2 * MARGIN, boxes, lines)
 
@@ -498,7 +504,7 @@ def render_png(d: Diagram, scale: float = 3.0) -> tuple[bytes, float, float]:
         x, y = line.label
         x += 6 if line.end_arrow or line.start_arrow else 0                   # ok ucuyla çakışmasın
         metrics = QFontMetricsF(p.font())
-        text = metrics.elidedText(line.edge.label, Qt.ElideRight, STUB - 14)
+        text = metrics.elidedText(line.edge.label, Qt.ElideRight, line.room - (14 if line.end_arrow or line.start_arrow else 8))
         box = QRectF(x, y - 8, metrics.horizontalAdvance(text) + 5, 16)
         p.fillRect(box, QColor("white"))
         p.setPen(red if line.edge.power else ink)

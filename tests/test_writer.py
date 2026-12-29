@@ -128,7 +128,8 @@ def test_run_places_flags_and_reports(power_doc, tmp_path):
     by = {q.text: q for q in r.requirements}
     first = by[TEXTS["R2"][0][0]]
     assert first.section == "Power Generation" and first.rule == "R2" and first.basis.startswith("U1 —")
-    assert first.flag == "Akım datasheet kapasitesinden türetildi, onaylayın"
+    assert first.flag == ("Akım datasheet kapasitesinden türetildi, onaylayın; 5V0 kartta 1V8 dönüştürücüsünü de besliyor; "
+                          "akım paylaşılır")
     assert by[TEXTS["R2"][1][0]].flag == "TBD değeri tamamlayın"
     assert by[TEXTS["R3"][0][0]].section == "Power Interface Requirements"
     can = by["The board shall provide a CAN interface on J1."]

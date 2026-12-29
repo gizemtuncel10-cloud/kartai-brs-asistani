@@ -19,6 +19,7 @@ COLUMNS = ["ReqID", "Text", "ExportType", "Feature", "Source", "Safety", "HwSwCo
            "Rationale", "Status", "Priority", "RiskLvl", "Risk", "KeyParam", "Notes", "Links"]
 TBD = "TBD"
 MATRIX_SECTION, ARCHITECTURE_SECTION = "10", "3.1"
+REFERENCE_SECTIONS = ("1.3.1", "1.3.3")
 _WIDTHS = {"ReqID": 11, "Text": 80, "ExportType": 13, "Status": 11, "Notes": 50, "VerMethodLevel": 16, "AccTestCriteria": 16}
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
@@ -35,6 +36,9 @@ _T = {
                "Ana bloklar, konnektörler ve aralarındaki arayüzler \"{cap}\" şeklinde gösterilmiştir. Kırmızı oklar karta giren, "
                "karttan çıkan ya da kartta dönüştürülen beslemedir. Öbür çizgiler sinyallerdir; oksuz çizginin yönü belirtilmemiştir."),
     "figure_cap": ("{board} Block Diagram", "{board} Blok Şeması"),
+    "refs": ("The documents referenced in the requirements are listed in the table \"{cap}\".",
+             "Gereksinimlerde anılan dokümanlar \"{cap}\" tablosunda listelenir."),
+    "refs_head": (["Document", "Title / Revision", "Referenced in"], ["Doküman", "Başlık / Revizyon", "Anıldığı madde"]),
     "matrix": ("The verification method and the acceptance test criteria of each requirement are listed in the table \"{cap}\".",
                "Her gereksinimin doğrulama yöntemi ve kabul testi ölçütü \"{cap}\" tablosunda listelenir."),
     "matrix_cap": ("Verification and Acceptance Test Criteria", "Doğrulama ve Kabul Testi Ölçütleri"),
@@ -94,6 +98,21 @@ def unplaced(outline: list[Section], requirements: list[Requirement]) -> list[Re
     return [r for r in requirements if r.status != REJECTED and r.section not in titles]
 
 
+_STANDARD = re.compile(r"MIL-(?:STD|HDBK|DTL|PRF)-\d+\w*|IEEE \d+(?:\.\d+)*\w*|ARINC[- ]\d+|USB \d\.\d|(?:ISO|IEC)[ -]\d+(?:-\d+)*|SMPTE ST \d+")
+
+
+def _references(requirements: list[Requirement], numbers: dict[int, str], military: bool) -> list[list[str]]:
+    """Maddelerde açıkça anılan standartlar; başlık ve revizyon kullanıcıdan (TBD)."""
+    found: dict[str, list[str]] = {}
+    for r in requirements:
+        if r.status == REJECTED or id(r) not in numbers:
+            continue
+        for name in dict.fromkeys(_STANDARD.findall(r.text)):
+            if name.startswith("MIL-") == military:
+                found.setdefault(name, []).append(numbers[id(r)])
+    return [[name, TBD, ", ".join(ids[:6]) + (f" (+{len(ids) - 6})" if len(ids) > 6 else "")] for name, ids in sorted(found.items())]
+
+
 def _notes(r: Requirement) -> str:
     parts = [r.basis, f"Kural: Excel {r.rule[1:]}. satır" if r.rule else "",
              f"Kontrol: {r.flag}" if r.flag and r.status == PENDING else ""]
@@ -104,16 +123,17 @@ def build_document(board: str, outline: list[Section], requirements: list[Requir
                    figure: Figure | None = None) -> Document:
     items: list[Item] = []
     matrix: list[list[str]] = []
-    number = 0
+    numbers: dict[int, str] = {}                   # çıkarılan madde de numara tüketir: kalanların numarası kaymaz
+    for section in _included(outline):
+        for r in requirements:
+            if r.section == section.title and r.kind == "Requirement":
+                numbers[id(r)] = f"BRS-{len(numbers) + 1:03d}"
     for section in _included(outline):
         items.append(Item("Heading", f"{section.number} {section.title}", section.level))
         found = [r for r in requirements if r.section == section.title]
         empty = True
         for r in found:
-            req_id = ""
-            if r.kind == "Requirement":            # çıkarılan madde de numara tüketir: kalanların numarası kaymaz
-                number += 1
-                req_id = f"BRS-{number:03d}"
+            req_id = numbers.get(id(r), "")
             if r.status == REJECTED:
                 continue
             empty = False
@@ -125,6 +145,10 @@ def build_document(board: str, outline: list[Section], requirements: list[Requir
             cap = _t("matrix_cap", lang)
             items.append(Item("Information", _t("matrix", lang).format(cap=cap), caption=cap,
                               table=[_t("matrix_head", lang), *matrix], status="Draft"))
+        elif empty and section.number in REFERENCE_SECTIONS \
+                and (rows := _references(requirements, numbers, section.number == "1.3.1")):
+            items.append(Item("Information", _t("refs", lang).format(cap=section.title), caption=section.title,
+                              table=[_t("refs_head", lang), *rows], notes="Maddelerde geçen standartlar", status="Draft"))
         elif empty and section.source:
             items.append(Item("Information", TBD, status="Draft"))
         if section.number == ARCHITECTURE_SECTION and figure:
@@ -239,14 +263,16 @@ def word_bytes(doc: Document) -> bytes:
     def add_table(rows: list[list[str]]) -> None:
         columns = max(len(r) for r in rows)
         table = word.add_table(len(rows), columns, style="Table Grid")
+        last = len(rows) - 1
         for r, (row, values) in enumerate(zip(table.rows, rows)):
+            together = r < last and (last <= 14 or r < 2 or r >= last - 2)      # kısa tablo bölünmez, uzun tabloda tek satır kalmaz
             props = row._tr.get_or_add_trPr()
             props.append(element("w:cantSplit"))
             if r == 0:
                 props.append(element("w:tblHeader"))
             for cell, value in zip(row.cells, values):
                 p = cell.paragraphs[0]
-                p.paragraph_format.space_after = Pt(1)
+                p.paragraph_format.space_after, p.paragraph_format.keep_with_next = Pt(1), together
                 add_text(p, value)
                 for run in p.runs:
                     run.font.size, run.font.bold = Pt(9), r == 0
@@ -261,12 +287,14 @@ def word_bytes(doc: Document) -> bytes:
         part.page_width, part.page_height = (Cm(29.7), Cm(21)) if landscape else (Cm(21), Cm(29.7))
 
     def add_figure(item: Item) -> None:
-        """Geniş şema yatay sayfaya konur."""
+        """Geniş şema, açıklamasıyla birlikte yatay sayfaya konur."""
         f = item.figure
         wide = f.width > 1.2 * f.height
         if wide:
             turn_page(True)
-        room = (25.2, 13.8) if wide else (16.5, 21)
+            word.sections[-1].left_margin = word.sections[-1].right_margin = Cm(1.4)
+        add_text(word.add_paragraph(), item.text)
+        room = (26.8, 13) if wide else (16.5, 21)
         width = min(room[0], room[1] * f.width / f.height)
         p = word.add_paragraph()
         p.alignment, p.paragraph_format.keep_with_next = WD_ALIGN_PARAGRAPH.CENTER, True
@@ -276,6 +304,7 @@ def word_bytes(doc: Document) -> bytes:
         cap.add_run(clean(item.caption)).bold = True
         if wide:
             turn_page(False)
+            word.sections[-1].left_margin = word.sections[-1].right_margin = Cm(2.2)
 
     word = new_document()
     page = word.sections[0]
@@ -320,14 +349,15 @@ def word_bytes(doc: Document) -> bytes:
             heading = word.add_heading(clean(item.text), min(item.level, 9))
             heading.paragraph_format.page_break_before, first = first or None, False
             continue
+        if item.figure:
+            add_figure(item)
+            continue
         p = word.add_paragraph()
         if item.req_id:
             p.add_run(f"[{item.req_id}] ").bold = True
         add_text(p, item.text)
         if item.req_id and item.status != "Approved":
             p.add_run(f" {_t('draft', doc.lang)}").italic = True
-        if item.figure:
-            add_figure(item)
         if item.table:
             p.paragraph_format.keep_with_next = True
             cap = word.add_paragraph()

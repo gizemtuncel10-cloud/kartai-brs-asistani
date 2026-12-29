@@ -21,7 +21,9 @@ from pathlib import Path
 from . import prompts
 from .board import Board, natural
 from .examples import Example, ExampleSheet, fold
+from .diagram import block_interface, interface_name
 from .facts import BoardFacts
+from .limits import Limits, near_duplicates
 from .llm.client import LLMError
 from .llm.json_call import Cancelled, EmptyAnswer, TokenEstimate, ask_json
 from .outline import Section
@@ -43,6 +45,7 @@ _RANGE = re.compile(r"([A-Za-z]\w*?)\[(\d+):(\d+)\]")
 _SUBJECT = re.compile(r"(?:^|[.\n]\s*)(?:The |Each )?([A-Z][A-Z0-9_\-]{2,})(?: [A-Z]{2})?(?: [Bb]oard)? shall\b")
 _EXAMPLE_CONNECTOR = re.compile(r"(?<![\w-])(?:KN|CN|XS|J|P)\d{1,3}(?!\w)")
 _EDGES = re.compile(r"10\s*%\s*(?:to|-|–|ile)\s*90\s*%|90\s*%\s*(?:to|-|–|ile)\s*10\s*%")       # yükselme süresinin ölçüm noktaları
+_ALTERNATIVE = re.compile(r"\b(limit|reduce|clamp|warn)\w* or (disable|disconnect|shut)\w*", re.I)
 _COUNT = re.compile(r"\((\d+)\)")
 _NOT_A_BOARD = {"FPGA", "BOARD", "SOC", "CPU", "MCU", "CPLD", "PHY", "RTC", "ADC", "DAC", "EEPROM", "CAN", "SPI", "I2C", "UART", "USB",
                 "LED", "RS-422", "RS-232", "RS-485", "ARINC-429", "MIL-STD-1553", "MIL-STD-1553B", "PCIE", "JTAG", "RVDT", "RTD"}
@@ -75,6 +78,7 @@ class WriteResult:
     failures: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     cancelled: bool = False
+    uncovered: int = 0                   # hiçbir maddede geçmeyen konnektör hattı sayısı
 
 
 @dataclass
@@ -102,6 +106,7 @@ class Writer:
                  cancelled: Callable[[], bool] = lambda: False, sleep: Callable[[float], None] = time.sleep) -> None:
         self.board, self.outline, self.client, self.lang = board, outline, client, lang
         self.facts = BoardFacts(board, datasheets)
+        self.limits = Limits(self.facts)
         self.sheet = sheet
         examples = sheet.examples if sheet else []
         self.rules = [Rule(f"R{e.row}", e) for e in examples if not is_general(e)]
@@ -457,6 +462,8 @@ class Writer:
         signals = set(nets)                                      # dirençleri verilecek hatlar: dayanaklar ve entegre pinleri
         if level < 2:
             signals |= {str(p["net"]) for d in direct if f.parts[d].get("category") == "ic" for p in f.parts[d].get("pins") or [] if p.get("net")}
+            signals |= self.limits.direct & {str(p["net"]) for b in self.board.blocks if str(b.get("block_id")) in blocks
+                                             for c in b.get("components") or [] for p in f.parts.get(str(c), {}).get("pins") or []}
         for r in refs:
             part, _, pin = r.rpartition(".")
             signals |= {str(p["net"]) for p in (f.parts.get(part) or {}).get("pins") or [] if str(p.get("pin")) == pin and p.get("net")}
@@ -466,7 +473,8 @@ class Writer:
                 direct += [p["part"] for p in r["produced_by"] if p["part"] in f.parts and p["part"] not in direct]
         others = [str(c) for b in self.board.blocks if str(b.get("block_id")) in blocks for c in b.get("components") or []
                   if f.parts.get(str(c), {}).get("category") in ("ic", "discrete") and str(c) not in direct]
-        return {"board": self.board.name,
+        limits = {n: x for n, x in self.limits.input_limits().items() if n in nets or level < 2}
+        return {"board": self.board.name, "input_limits": limits, "connected_parts": self._neighbours(blocks, level),
                 "blocks": [{k: b.get(k) for k in ("block_id", "name", "function", "summary", "signal_flow")}
                            for b in self.board.blocks if str(b.get("block_id")) in blocks],
                 "rails": rails, "parts": [self._part(p, level) for p in direct],
@@ -475,6 +483,22 @@ class Writer:
                 "net_connections": {n: [f"{r}.{p}" for r, p in f.net_pins[n]][:15] for n in sorted(nets) if n not in f.rails},
                 "resistors": {n: r[:4] for n in sorted(signals) if n not in f.rails and (r := f.resistors(n))},
                 "external_nets": {n: f.external[n][:3] for n in sorted(nets) if n in f.external}}
+
+    def _neighbours(self, blocks: list[str], level: int) -> list[str]:
+        """Bloğun arayüzünü öbür ucundan süren entegrelerin o arayüzle ilgili datasheet satırları (USB hızı işlemcinin verisindedir)."""
+        f, own = self.facts, {str(c) for b in self.board.blocks if str(b.get("block_id")) in blocks for c in b.get("components") or []}
+        names = {block_interface(b) for b in self.board.blocks if str(b.get("block_id")) in blocks} - {""}
+        if level > 2 or not names:
+            return []
+        nets = {str(p["net"]) for r in own if r in f.parts for p in f.parts[r].get("pins") or [] if p.get("net")} - f.rails.keys()
+        nets |= {o for n in nets for r, o in f._two_pin.get(n, []) if f.is_short(r) or (f.ohm(r) or 1e9) <= 1000} - f.rails.keys()
+        out = []
+        for ref in sorted({r for n in nets for r, _p in f.net_pins.get(n, [])} - own, key=natural):
+            if f.parts[ref].get("category") == "ic":
+                rows = [f"{k}: {v}" for k, v in f.specs(ref).items()
+                        if names & {interface_name(w) for w in re.findall(r"[A-Za-z0-9\-]+", f"{k} {v}") if w[:1].isupper()}]
+                out += [f"{ref} {f.parts[ref].get('mpn') or ''}: {'; '.join(rows)}"] if rows else []
+        return out
 
     def _detail(self, refs: list[str], blocks: list[str], extra) -> dict:
         for level in range(4):
@@ -506,6 +530,8 @@ class Writer:
                 out.append(f"{name}[{a}:{b}] is not on the board")
         if self.lang == "en" and re.search(r"[ğĞşŞıİçÇöÖüÜ]", text):
             out.append("Turkish text in an English requirement")
+        out += [f"ambiguous alternative: {m.group(0)}" for m in _ALTERNATIVE.finditer(text)]
+        out += self.limits.withstand_problems(text)
         out += [f"vague word: {m}" for m in dict.fromkeys(_VAGUE.findall(text))]
         out += self._unknown_values(text, pool)
         prefixes = {re.match(r"[A-Za-z]+", r).group(0) for r in self.facts.parts if re.match(r"[A-Za-z]+\d", r)}
@@ -555,6 +581,7 @@ class Writer:
         have = {fold(r.text) for r in self.result.requirements}
         computed = pool_of(" ".join(line for p in data["parts"] for line in p.get("computed", []) if "hesaplanan" in line))
         specs = pool_of(" ".join(str(v) for p in data["parts"] for v in (p.get("specs") or {}).values()))
+        capacity = pool_of(" ".join(self.limits.capacity(p["ref"]) for p in data["parts"]))
         for x in answer.get("requirements") or []:
             text = " ".join(str(x.get("text") or "").split()) if isinstance(x, dict) else ""
             if not text or fold(text) in have:
@@ -566,11 +593,14 @@ class Writer:
             if "TBD" in text:
                 flags.append("TBD değeri tamamlayın")
             quantities = [q for q, _r, _a in find_quantities(text)]
-            if any(q[1] == "A" and known(q, specs) and not known(q, computed) for q in quantities):
+            if self.limits.states_load(text) and any(q[1] == "A" and known(q, capacity) and not known(q, computed) for q in quantities):
                 flags.append("Akım datasheet kapasitesinden türetildi, onaylayın")
             rails = {q for r in data["rails"] for q in pool_of(str(r["voltage"]))}
             if any(known(q, computed) and not known(q, specs | rails) for q in quantities):
                 flags.append("Değer dirençlerden hesaplandı, onaylayın")
+                if not re.search(r"±|\+/-|TBD|toleran", text, re.I):
+                    flags.append("Eşiğin toleransı yazılmamış")
+            flags += self.limits.flags(text, basis)
             if self.example_counts & {int(n) for n in _COUNT.findall(text)}:
                 flags.append("Adet örnektekiyle aynı, kontrol edin")
             left = self.problems(text, pool)
@@ -607,8 +637,11 @@ class Writer:
 
     def _acronym_job(self) -> _Job:
         def run():
-            nets = {n.lstrip("/") for n in self.facts.nets}
-            words = {w for r in self.result.requirements for w in re.findall(r"(?<![\w$+\-/.])[A-Z][A-Z0-9]{1,6}(?![\w$])", r.text)}
+            nets = {n.lstrip("/") for n in self.facts.nets} - {"MDC", "MDIO", "CAN", "SPI", "I2C", "USB", "JTAG"}
+            text = " ".join(r.text for r in self.result.requirements)
+            words = {"MIL-STD"} if "MIL-STD" in text else set()
+            text = re.sub(r"\b(?:MIL-STD|RS|ARINC)-\d+\w*", lambda m: "ARINC" if m.group(0).startswith("ARINC") else " ", text)
+            words |= set(re.findall(r"(?<![\w$+\-/.])[A-Z][A-Z0-9]{1,6}(?![\w$])", text))
             words -= set(re.findall(r"[A-Z0-9]+", self.board.name))
             terms = sorted((words | {"BRS"}) - nets - set(self.facts.parts) - {"TBD"})
             answer, _errors = self._ask(prompts.WRITE_ACRONYMS.format(language=prompts.LANGUAGE[self.lang]), {"terms": terms},
@@ -619,7 +652,8 @@ class Writer:
                 head = ["Kısaltma", "Açıklama"] if self.lang == "tr" else ["Acronym", "Definition"]
                 title = next(s.title for s in self.outline if s.number == "1.4")
                 self.result.requirements.append(Requirement(
-                    title, "Kısaltmalar" if self.lang == "tr" else "Acronyms", kind="Information", basis="Yazılan maddeler",
+                    title, f'Belgede kullanılan kısaltmalar "{title}" tablosundadır.' if self.lang == "tr" else
+                    f'The acronyms used in this document are listed in the table "{title}".', kind="Information", basis="Yazılan maddeler",
                     caption=title, table=[head, *sorted(rows)], flag="Açılımları kontrol edin"))
         return _Job("Kısaltmalar", run)
 
@@ -641,12 +675,19 @@ class Writer:
                 r.rules.append(RuleResult(rule, "failed", "Durduruldu"))
             else:
                 r.rules.append(RuleResult(rule, "skipped", reason or "Aynı madde başka bir kuralla yazıldı"))
+        for i, j in near_duplicates(r.requirements):
+            q = r.requirements[j]
+            q.flag = "; ".join(x for x in (q.flag, f"Şu maddeyle benzer, birini çıkarın: \"{r.requirements[i].text[:70]}…\"") if x)
+        missing = {} if r.cancelled else self.limits.uncovered(r.requirements)
+        r.uncovered = sum(len(v) for v in missing.values())
+        r.notes += [f"Hiçbir maddede geçmeyen hatlar, {ref}: {', '.join(nets)}" for ref, nets in missing.items()]
         order = {s.title: i for i, s in enumerate(self.outline)}
         r.requirements = interface_requirements(self.board, self.lang) + r.requirements
         r.requirements.sort(key=lambda q: order.get(q.section, len(order)))
 
 
-_TR = (("placeholder left:", "yer tutucu kaldı:"), ("vague word:", "belirsiz ifade:"), ("is not on the board", "kartta yok"),
+_TR = (("ambiguous alternative:", "iki anlamlı eylem:"), ("allows only up to", "en fazla şu gerilime dayanıyor:"),
+       ("has no reverse voltage rating", "için ters gerilim verisi yok"), ("placeholder left:", "yer tutucu kaldı:"), ("vague word:", "belirsiz ifade:"), ("is not on the board", "kartta yok"),
        ("is copied from the example; use this board's name", "örnekteki ad"), ("Turkish text in an English requirement", "Türkçe metin kalmış"),
        ("text is identical to a bad example", "kötü örnekle aynı"), ('no "shall"', '"shall" yok'),
        ('no "-malıdır/-melidir"', '"-malıdır" yok'),

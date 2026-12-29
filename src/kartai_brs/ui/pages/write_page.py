@@ -185,6 +185,8 @@ class WritePage(QWidget):
                 + (f", {n['failed']} tamamlanmadı" if n["failed"] else "") + ".")
         for line in [*r.notes, *(f"Başarısız: {f}" for f in r.failures)]:
             self.log.appendPlainText(line)
+        if r.uncovered:
+            text += f" {r.uncovered} konnektör hattı hiçbir maddede geçmiyor (Günlük)."
         if r.failures:
             text += " Bazı işler başarısız (Günlük); 'Maddeleri yaz / devam et' yalnız onları yeniden sorar."
         self._end(text, not r.failures)
