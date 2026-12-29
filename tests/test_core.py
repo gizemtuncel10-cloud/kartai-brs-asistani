@@ -123,3 +123,18 @@ def test_connection_sends_key_only_to_given_server():
         srv.shutdown()
         srv.server_close()
     assert r["ok"] and r["json_ok"] and seen == [("/v1/chat/completions", "Bearer k")]
+
+
+def test_examples_guidance_and_info_columns(tmp_path):
+    wb = Workbook()
+    for r in (["Bölüm", "İyi Örnek", "Kötü Örnek", "Ek bilgi", "BRS Generation"],
+              ["2.2 Power", "good 1", "bad 1", "bilgi", "Toleransı yaz"], [None, "good 2", None, None, None],
+              ["3.1", None, None, None, "Yalnız talimat"]):
+        wb.active.append(r)
+    wb.active.merge_cells("A2:A3")
+    wb.active.merge_cells("E2:E3")
+    wb.save(tmp_path / "a.xlsx")
+    s = read_examples(tmp_path / "a.xlsx")
+    assert [(e.section, e.good, e.info, e.guidance) for e in s.examples] == [
+        ("2.2 Power", "good 1", "bilgi", "Toleransı yaz"), ("2.2 Power", "good 2", "", "Toleransı yaz"),
+        ("3.1", "", "", "Yalnız talimat")]

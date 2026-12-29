@@ -5,7 +5,8 @@ KARTAI'den ayrı bir uygulama (kullanıcı kararı, 2026-12-29).
 ## Girdiler
 - Model: sunucu adresi, model adı, API anahtarı.
 - KARTAI şematik analiz JSON'u, datasheet JSON klasörü.
-- İyi / kötü örnek listesi (.xlsx: Bölüm, İyi Örnek, Kötü Örnek). Koda gömülmez, uygulamada yüklenir.
+- İyi / kötü örnek listesi (.xlsx: Bölüm, İyi Örnek, Kötü Örnek, Ek Bilgi, BRS Generation; son ikisi isteğe bağlı).
+  "BRS Generation" o maddeyi yazarken dikkat edilecekleri söyler ve modele o bölümün talimatı olarak verilir. Koda gömülmez, uygulamada yüklenir.
 - Dolu örnek BRS isteğe bağlı; yalnız yapı ve cümle kalıbı alınır, değerleri yeni karta kopyalanmaz.
 
 ## Kararlar

@@ -1,7 +1,8 @@
-"""İyi / kötü madde örnekleri (Excel: Bölüm, İyi Örnek, Kötü Örnek).
+"""İyi / kötü madde örnekleri (Excel: Bölüm, İyi Örnek, Kötü Örnek, Ek Bilgi, BRS Generation).
 
 Sütunlar başlık adıyla tanınır (sıra, büyük/küçük harf ve Türkçe harf farkı önemsiz). Birleştirilmiş Bölüm hücresi
-aşağı doğru sürer. Örnekler uygulamaya gömülmez, yalnız kullanıcının dosyasından okunur.
+aşağı doğru sürer. "BRS Generation" o maddeyi yazarken uyulacak talimattır; örneği olmayan, yalnız talimat ya da ek
+bilgi yazan satır da alınır. Birleştirilmiş hücrenin değeri kapsadığı bütün satırlarda geçerlidir. Örnekler uygulamaya gömülmez, yalnız kullanıcının dosyasından okunur.
 """
 from __future__ import annotations
 
@@ -21,6 +22,8 @@ class Example:
     good: str
     bad: str
     row: int
+    info: str = ""                   # Ek bilgi
+    guidance: str = ""               # BRS Generation: maddeyi yazarken dikkat edilecekler
 
 
 @dataclass
@@ -45,6 +48,10 @@ def _field(header) -> str | None:
         return "good"
     if words & {"kotu", "bad"}:
         return "bad"
+    if words & {"generation", "talimat", "uretim", "uretimi"}:
+        return "guidance"
+    if "bilgi" in words or words & {"info", "information", "aciklama", "not", "notlar"}:
+        return "info"
     if words & {"bolum", "section", "baslik"}:
         return "section"
     return None
@@ -56,8 +63,8 @@ def read_examples(path: str | Path) -> ExampleSheet:
         raise ExampleSheetError("Örnek listesi .xlsx olmalı (eski .xls dosyasını Excel'de .xlsx olarak kaydedin).")
     try:
         from openpyxl import load_workbook
-        book = load_workbook(path, read_only=True, data_only=True)
-        sheets = [[list(r) for r in ws.iter_rows(values_only=True)] for ws in book.worksheets]
+        book = load_workbook(path, data_only=True)
+        sheets = [_rows(ws) for ws in book.worksheets]
         book.close()
     except Exception as exc:  # noqa: BLE001 - bozuk dosya, açık dosya, izin…
         raise ExampleSheetError(f"Dosya okunamadı: {exc}") from exc
@@ -73,6 +80,15 @@ def read_examples(path: str | Path) -> ExampleSheet:
     raise ExampleSheetError("Başlık satırı bulunamadı. Sütunlar: Bölüm, İyi Örnek, Kötü Örnek.")
 
 
+def _rows(ws) -> list[list]:
+    rows = [list(r) for r in ws.iter_rows(values_only=True)]
+    for m in ws.merged_cells.ranges:                     # Excel değeri yalnız sol üst hücrede tutar
+        value = ws.cell(m.min_row, m.min_col).value
+        for r in range(m.min_row - 1, min(m.max_row, len(rows))):
+            rows[r][m.min_col - 1] = value
+    return rows
+
+
 def _collect(rows, cols, first_row) -> ExampleSheet:
     out, section = ExampleSheet(), ""
     if "bad" not in cols:
@@ -86,11 +102,12 @@ def _collect(rows, cols, first_row) -> ExampleSheet:
             return str(v).strip() if v is not None else ""
         section = cell("section") or section
         good, bad = cell("good"), cell("bad")
-        if not good and not bad:
+        info, guidance = cell("info"), cell("guidance")
+        if not (good or bad or info or guidance):
             continue
         if not section and "section" in cols:
             out.warnings.append(f"{n}. satır: Bölüm boş, genel örnek sayıldı.")
-        out.examples.append(Example(section, good, bad, n))
+        out.examples.append(Example(section, good, bad, n, info, guidance))
     if not out.examples:
         raise ExampleSheetError("Başlık bulundu ama altında örnek yok.")
     return out
