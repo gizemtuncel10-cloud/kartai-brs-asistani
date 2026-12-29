@@ -19,7 +19,7 @@ QT_EXCLUDES = [f"PySide6.{m}" for m in (
 a = Analysis(
     [SPECPATH + "/launcher.py"],
     pathex=[ROOT + "/src"],
-    datas=collect_data_files("kartai_brs"),
+    datas=collect_data_files("kartai_brs") + collect_data_files("docx"),
     hiddenimports=collect_submodules("kartai_brs") + collect_submodules("keyring.backends") + ["truststore"]
     + collect_submodules("openpyxl"),
     excludes=QT_EXCLUDES + ["tkinter", "pytest", "matplotlib", "numpy", "scipy", "pandas", "IPython"],

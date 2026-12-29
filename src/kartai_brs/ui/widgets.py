@@ -24,21 +24,6 @@ class PageHeader(QWidget):
         layout.addWidget(desc_label)
 
 
-class StageNotice(QFrame):
-    """Henüz bağlanmamış işlevler için bilgi şeridi."""
-
-    def __init__(self, text: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("stageNotice")
-        self.setFrameShape(QFrame.StyledPanel)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 6, 10, 6)
-        label = QLabel(text)
-        label.setWordWrap(True)
-        label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        layout.addWidget(label)
-
-
 def summary_label(text: str = "-") -> QLabel:
     label = QLabel(text)
     label.setTextInteractionFlags(Qt.TextSelectableByMouse)

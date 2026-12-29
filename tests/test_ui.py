@@ -150,3 +150,25 @@ def test_write_error_is_shown(window):
     wp.write.click()
     wait(lambda: not wp.running)
     assert "Yetki hatası" in wp.status.text() and wp.write.isEnabled() and not w.state.requirements
+
+
+def test_output_writes_files(window, tmp_path):
+    w, op = window, window.output_page
+    assert not op.button.isEnabled()
+    w.write_page.tables.click()
+    assert not op.button.isEnabled() and "klasörünü seçin" in op.status.text()
+    out = tmp_path / "out"
+    out.mkdir()
+    op.folder.setText(str(out))
+    op._save()
+    op.button.click()
+    assert not op.button.isEnabled()
+    wait(lambda: op._task is None)
+    assert "Yazıldı" in op.result.text() and sorted(p.suffix for p in out.iterdir()) == [".docx", ".xlsx"]
+    w.state.requirements[0].section = "Silinen başlık"
+    w.state.requirements_changed.emit()
+    assert "1 madde yazılmayacak" in op.status.text() and op.button.isEnabled()
+    out.rename(tmp_path / "tasindi")
+    op.button.click()
+    wait(lambda: op._task is None)
+    assert "bulunamadı" in op.result.text()

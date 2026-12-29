@@ -21,7 +21,7 @@ THEMES: dict[str, dict[str, str]] = {
         "text": "#E7E9F5", "muted": "#9AA3C7", "faint": "#636C93",
         "accent": "#8B6CFF", "accent2": "#22D3EE", "accent_text": "#B9A8FF",
         "success": "#34D399", "warning": "#FBBF24", "danger": "#F87171",
-        "selection": "#3B2F7A", "question_bg": "#1E2147", "notice_bg": "#2A2414",
+        "selection": "#3B2F7A", "question_bg": "#1E2147",
     },
     "light": {
         "bg": "#F5F6FB", "sidebar": "#ECEEF8", "surface": "#FFFFFF", "surface2": "#F0F1F9",
@@ -29,7 +29,7 @@ THEMES: dict[str, dict[str, str]] = {
         "text": "#171A2E", "muted": "#5B6285", "faint": "#8D93B0",
         "accent": "#6D4AFF", "accent2": "#0EA5C6", "accent_text": "#5B3BE6",
         "success": "#15936A", "warning": "#B7791F", "danger": "#D93A3A",
-        "selection": "#DCD3FF", "question_bg": "#EEEBFF", "notice_bg": "#FFF7E0",
+        "selection": "#DCD3FF", "question_bg": "#EEEBFF",
     },
 }
 
@@ -135,7 +135,6 @@ QToolTip {{ background: {c['surface2']}; color: {c['text']}; border: 1px solid {
 #pageTitle {{ font-size: 19pt; font-weight: 700; }}
 #pageAccent {{ background: {grad}; border-radius: 2px; }}
 #pageDescription {{ color: {c['muted']}; font-size: 10pt; }}
-#stageNotice {{ background: {c['notice_bg']}; border: 1px solid {c['warning']}; border-radius: 8px; }}
 #statusOk {{ color: {c['success']}; }}
 #statusError {{ color: {c['danger']}; }}
 

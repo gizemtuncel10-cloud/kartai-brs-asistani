@@ -1,23 +1,32 @@
-"""6. Çıktı: klasör ve biçim seçimi; dosya yazımı sonraki aşamada bağlanacak."""
+"""6. Çıktı: maddeler seçilen klasöre Excel ve Word olarak yazılır."""
 from __future__ import annotations
 
+from copy import deepcopy
+
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QFileDialog, QGroupBox, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from ...config import AppConfig, save_config
+from ...export import build_document, export, unplaced
 from ...requirements import APPROVED, REJECTED
 from .. import theme
 from ..state import AppState
-from ..widgets import PageHeader, StageNotice, set_status, status_label
+from ..widgets import PageHeader, set_status, status_label
+from ..workers import BackgroundTask
 
 
 class OutputPage(QWidget):
     def __init__(self, config: AppConfig, state: AppState) -> None:
         super().__init__()
         self.config, self.state = config, state
+        self._task = None
+        self._writing = False                # Yazım ekranı çalışıyor
         lay = QVBoxLayout(self)
-        lay.addWidget(PageHeader("Çıktı", "Onaylanan maddeler BRS şablonunun başlıkları altında dosyaya yazılır."))
+        lay.addWidget(PageHeader("Çıktı", "Çıkarılmamış maddeler BRS başlıklarının altında dosyaya yazılır; onaylanmayanlar "
+                                 "taslak olarak işaretlenir. Var olan dosyanın üzerine yazılmaz."))
         box = QGroupBox("Dosyalar")
         inner = QVBoxLayout(box)
         self.excel = QCheckBox("Excel: şablondaki 17 sütunla")
@@ -37,27 +46,73 @@ class OutputPage(QWidget):
             inner.addWidget(w)
         inner.addLayout(row)
         lay.addWidget(box)
-        lay.addWidget(StageNotice("Dosya yazımı henüz bağlı değil; model yazımından sonra eklenecek."))
         self.button = theme.mark(QPushButton("BRS dosyalarını yaz"))
-        self.button.setEnabled(False)
+        self.button.clicked.connect(lambda: self.start())
+        self.open_button = QPushButton("Klasörü aç")
+        self.open_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.config.output_dir)))
         line = QHBoxLayout()
         line.addWidget(self.button)
+        line.addWidget(self.open_button)
         line.addStretch(1)
         lay.addLayout(line)
         self.status = status_label()
         lay.addWidget(self.status)
+        self.result = status_label()
+        lay.addWidget(self.result)
         lay.addStretch(1)
         state.requirements_changed.connect(self.refresh)
+        state.outline_changed.connect(self.refresh)
+        state.inputs_changed.connect(lambda: set_status(self.result, ""))
+        state.writing_changed.connect(self._writing_changed)
         self.refresh()
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt adı
         self.refresh()                       # onaylar İnceleme ekranında değişmiş olabilir
         super().showEvent(event)
 
+    def _writing_changed(self, writing: bool) -> None:
+        self._writing = writing
+        self.refresh()
+
     def refresh(self) -> None:
-        reqs = [r for r in self.state.requirements if r.status != REJECTED]
+        lost = {id(r) for r in unplaced(self.state.outline, self.state.requirements)}
+        reqs = [r for r in self.state.requirements if r.status != REJECTED and id(r) not in lost]
         waiting = sum(1 for r in reqs if r.status != APPROVED)
-        set_status(self.status, f"{len(reqs)} madde yazılacak, {waiting} tanesi onay bekliyor." if reqs else "Yazılacak madde yok.")
+        text = f"{len(reqs)} madde yazılacak, {waiting} tanesi onay bekliyor." if reqs else "Yazılacak madde yok."
+        if lost:
+            titles = dict.fromkeys(r.section for r in self.state.requirements if id(r) in lost)
+            text += (f" {len(lost)} madde yazılmayacak, çünkü başlığı belgede yok: {', '.join(titles)}. "
+                     "Başlıklar ekranında bu başlığı işaretleyin ya da maddeleri yeniden yazın.")
+        if reqs and not self.folder.text():
+            text += " Çıktı klasörünü seçin."
+        elif reqs and not (self.excel.isChecked() or self.word.isChecked()):
+            text += " En az bir dosya biçimi seçin."
+        set_status(self.status, text, False if lost else None)
+        self.button.setEnabled(bool(reqs and self.folder.text() and (self.excel.isChecked() or self.word.isChecked()))
+                               and not self._writing and self._task is None)
+        self.open_button.setEnabled(bool(self.folder.text()))
+
+    def start(self) -> None:
+        if self._task is not None or self.state.board is None:
+            return
+        name, lang = self.state.board.name, self.config.language
+        outline, reqs = deepcopy(self.state.outline), deepcopy(self.state.requirements)
+        folder, excel, word = self.config.output_dir, self.config.write_excel, self.config.write_word
+
+        def work(_report, token):
+            return export(build_document(name, outline, reqs, lang), folder, excel, word, cancelled=lambda: token.cancelled)
+        task = self._task = BackgroundTask(work)
+        task.signals.finished.connect(lambda paths: self._end("Yazıldı: " + ", ".join(p.name for p in paths), True))
+        task.signals.failed.connect(lambda m: self._end("Dosyalar yazılamadı: " + m.split(": ", 1)[-1], False))
+        task.signals.cancelled.connect(lambda: self._end("Durduruldu.", None))
+        set_status(self.result, "Dosyalar yazılıyor…")
+        self.refresh()
+        task.start()
+
+    def _end(self, text: str, ok: bool | None) -> None:
+        self._task = None
+        set_status(self.result, text, ok)
+        self.refresh()
 
     def _pick(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Çıktı klasörü", self.config.output_dir)
@@ -71,4 +126,5 @@ class OutputPage(QWidget):
         try:
             save_config(self.config)
         except OSError as exc:
-            set_status(self.status, f"Ayarlar yazılamadı: {exc}", False)
+            set_status(self.result, f"Ayarlar yazılamadı: {exc}", False)
+        self.refresh()

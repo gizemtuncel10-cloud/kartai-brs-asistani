@@ -22,7 +22,7 @@ def _report(exc_type, exc, tb) -> None:
 
 
 def self_test() -> int:
-    """Derleme kontrolü: arayüz, SSL ve Excel okuyucu .exe içinde çalışıyor mu."""
+    """Derleme kontrolü: arayüz, SSL, Excel okuyucu ve dosya çıktısı .exe içinde çalışıyor mu."""
     import os
     import tempfile
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -33,7 +33,9 @@ def self_test() -> int:
 
         from kartai_brs.config import AppConfig
         from kartai_brs.examples import read_examples
+        from kartai_brs.export import build_document, export
         from kartai_brs.llm.client import ssl_verify
+        from kartai_brs.outline import build_outline
         from kartai_brs.ui.main_window import STEP_TITLES, MainWindow
         app = QApplication(sys.argv)  # noqa: F841
         window = MainWindow(AppConfig())
@@ -42,7 +44,8 @@ def self_test() -> int:
             book.active.append(row)
         book.save(os.path.join(tmp, "x.xlsx"))
         ok = (window.stack.count() == len(STEP_TITLES) and not isinstance(ssl_verify(AppConfig().model), bool)
-              and len(read_examples(os.path.join(tmp, "x.xlsx")).examples) == 1)
+              and len(read_examples(os.path.join(tmp, "x.xlsx")).examples) == 1
+              and len(export(build_document("X", build_outline(None), []), tmp, True, True)) == 2)
         window.close()
     return 0 if ok else 1
 

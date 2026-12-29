@@ -38,10 +38,20 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
   düşünmede sınırı dolduran iş ikiye bölünür; başarısız iş 20 ve 60 sn sonra yeniden denenir; 401/403/404 hemen durdurur.
 - Biten her model cevabı ve taslak (başlık, madde, onay) ayar klasöründe `calisma/<kart özeti>/` altında saklanır.
 
+## Çıktı (`export.py`)
+- Excel ve Word aynı satır listesinden üretilir. Dosya adı `<kart>_BRS_<tarih_saat>`; var olan dosyanın üzerine yazılmaz.
+- Çıkarılmayan her madde yazılır; onaylanmayan Excel'de Status "Draft", Word'de "(Draft)" / "(Taslak)" işaretlidir.
+- Madde no `BRS-001`… belge sırasıyla; çıkarılan madde de numara tüketir, kalanların numarası kaymaz.
+- Excel: başlıklar da satırdır (ExportType "Heading"). Notes: dayanak, kural satırı, onaysızsa kontrol nedeni. Tablolar
+  "Tables" sayfasında, yeri Notes'ta. Kaynağı olmayan sütunlar maddelerde TBD (Feature, Source, Safety, HwSwCommon…).
+- İçeriği olmayan bölüme TBD yazılır. 10. bölümün matrisi maddelerden çıkar; yöntem ve ölçüt TBD.
+- Başlığı belgede olmayan madde yazılmaz, Çıktı ekranı bunu söyler.
+
 ## Açık sorular
+- Şablonun gerçek sütun adları (metin sütunu şimdilik "Text"), sabit değerleri ve madde no biçimi nedir?
 - Madde sayısı şablondaki boş satırlara uydurulsun mu? (öneri: hayır)
 - Kartta karşılığı olmayan metinler (çevre, emniyet) örnekten işaretli mi gelsin? (öneri: evet, sayılar TBD)
 
 ## Durum
-- Hazır: ayarlar, girdi, başlıklar, kart tabloları, modelle yazım, inceleme, taslağın saklanması.
-- Sırada: Excel ve Word çıktısı, örnek BRS'nin okunması.
+- Hazır: ayarlar, girdi, başlıklar, kart tabloları, modelle yazım, inceleme, taslağın saklanması, Excel ve Word çıktısı.
+- Sırada: örnek BRS'nin okunması; 3.1 blok şeması, 4. bölümde ortak sıcaklık aralığı.
