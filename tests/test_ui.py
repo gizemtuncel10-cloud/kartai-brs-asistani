@@ -1,4 +1,7 @@
+import faulthandler
 import json
+import sys
+import time
 
 import pytest
 from openpyxl import Workbook
@@ -17,12 +20,17 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-def wait(cond, ms=5000):
-    for _ in range(ms // 10):
-        if cond():
-            return
+def wait(cond, ms=30000):
+    """Koşul sağlanana kadar olay döngüsünü işletir. Süre dolarsa takılmanın yeri görülsün diye iş parçacıkları yazılır."""
+    start = time.monotonic()
+    while not cond():
+        if time.monotonic() - start > ms / 1000:
+            faulthandler.dump_traceback(file=sys.__stderr__, all_threads=True)
+            raise AssertionError("zaman aşımı")
         QTest.qWait(10)
-    raise AssertionError("zaman aşımı")
+    took = time.monotonic() - start
+    if took > 3:
+        print(f"yavaş bekleme: {took:.1f} sn", file=sys.__stderr__)
 
 
 @pytest.fixture

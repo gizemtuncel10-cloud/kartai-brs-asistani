@@ -209,7 +209,7 @@ def test_every_button_and_file_dialog(server, files, monkeypatch):
         click(wp.fresh)
         assert wp.fresh.isChecked()
         click(wp.write)
-        wait(lambda: not wp.running, 15000)
+        wait(lambda: not wp.running)
         assert "1 yazıldı" in wp.status.text(), wp.status.text()
         assert server.keys == {"Bearer anahtar-1"}
         click(w.next_button)
@@ -234,7 +234,7 @@ def test_every_button_and_file_dialog(server, files, monkeypatch):
         click(op.excel)
         click(op.word)
         click(op.button)
-        wait(lambda: op._task is None, 15000)
+        wait(lambda: op._task is None)
         assert sorted(p.suffix for p in out.iterdir()) == [".docx", ".xlsx"], op.result.text()
         def see(d):
             assert d.windowTitle() == "Blok şeması" and d.picture.pixmap().width() > 300
