@@ -77,7 +77,7 @@ def test_review_with_board(tmp_path, power_doc):  # noqa: F811
     assert design["requirements"][0]["design_checks"][0]["rule"] == "R2" and "U1" in {p["ref"] for p in design["board_data"]["parts"]}
     book = load_workbook(BytesIO(review_bytes(r, "kart.html")))
     rows = list(book["Maddeler"].iter_rows(min_row=2, values_only=True))
-    assert rows[0][:7] == ("A-1", "3.2 Power Generation", TEXTS[0], "Hata", "Kural", "Tolerans yok.", "2") and rows[0][9].endswith("TBD.")
+    assert rows[0][:7] == ("A-1", "3.2 Power Generation", TEXTS[0], "Hata", "Kural", "Tolerans yok.", "2") and rows[0][9].endswith("TBD.") and rows[0][10] == "2"
     assert book.sheetnames == ["Maddeler", "Belge", "Özet"]
 
 
@@ -105,3 +105,18 @@ def test_document_from_application(tmp_path, power_doc):  # noqa: F811
     d = document_from_requirements(outline, [Requirement("Power Generation", "The board shall x."), Requirement("Purpose", "p", kind="Information"),
                                              Requirement("Power Generation", "No.", status="rejected")])
     assert [(i.id, i.section, i.text) for i in d.items] == [("BRS-001", "3.2 Power Generation", "The board shall x.")]
+
+
+def test_up_to_five_rules_and_small_window_splits_batch(tmp_path):
+    sheet = CheckSheet([CheckRule(f"T{n}", f"The board shall do {n}.", "", n, check="kontrol " * 150) for n in range(2, 9)])
+
+    def change(system, payload, a):
+        if "assign to every requirement" in system:
+            a["items"] = [{"id": r["id"], "rules": [f"R{n}" for n in range(2, 9)]} for r in payload["requirements"]]
+        return a
+    client = Client(change)
+    client.model.context_window, client.model.max_output_tokens = 9_000, 1_000
+    r = Reviewer(doc(*TEXTS), sheet, None, None, client, sleep=lambda _s: None).run()
+    assert all(x.rules == ["R2", "R3", "R4", "R5", "R6"] and x.checked for x in r.items) and not r.failures
+    parts = {tuple(q["id"] for q in p["requirements"]) for s, p, _m in client.seen if "check each" in s}
+    assert sorted(i for ids in parts for i in ids) == ["M1", "M2", "M3"] and len(parts) > 1

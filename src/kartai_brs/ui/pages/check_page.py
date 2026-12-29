@@ -346,6 +346,10 @@ class CheckPage(QWidget):
         for f in x.findings:
             rule = f" [Excel {f.rule[1:]}. satır: {self._shown.topics.get(f.rule, '')}]" if f.rule else ""
             lines.append(f"• {SEVERITY[f.severity]}: {f.problem}{rule}" + (f" Dayanak: {f.basis}" if f.basis else ""))
+        if x.rules:
+            lines += ["", "Kontrol edilen Excel satırları: " + ", ".join(f"{q[1:]} ({self._shown.topics.get(q, '')})" for q in x.rules)]
+        elif x.checked:
+            lines += ["", "Excel'de bu maddeye uyan satır bulunamadı; yalnız genel yazım kontrolü yapıldı."]
         if x.suggestion:
             lines += ["", f"Önerilen metin: {x.suggestion}"]
         self.detail.setPlainText("\n".join(lines))

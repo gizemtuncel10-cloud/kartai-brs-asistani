@@ -30,6 +30,7 @@ from .writer import _ALTERNATIVE, _MUST_TR, _PLACEHOLDER, _RANGE, _VAGUE, Writer
 ERROR, WARNING, INFO = "error", "warning", "info"
 SEVERITY = {ERROR: "Hata", WARNING: "Uyarı", INFO: "Bilgi"}
 CLASSIFY_BATCH, CHECK_BATCH, DESIGN_BATCH = 15, 5, 5
+RULES_PER_ITEM = 5                   # bir maddeye eşlenen en çok kural (kullanıcı onayı)
 
 
 @dataclass
@@ -212,7 +213,7 @@ class Reviewer(Writer):
                 for x in answer["items"]:
                     if x.get("id") in part:
                         have = self.by_id[x["id"]].rules
-                        have += [q for q in (x.get("rules") or [])[:3] if q in names and q not in have]
+                        have += [q for q in (x.get("rules") or [])[:RULES_PER_ITEM] if q in names and q not in have]
             half = len(part) // 2
             return _Job(f"Kural eşleme {part[0]}-{part[-1]}" + (f" / {n}" if len(chunks) > 1 else ""), run,
                         lambda: [job(part[:half], rules, n), job(part[half:], rules, n)] if half else [])
@@ -239,6 +240,11 @@ class Reviewer(Writer):
                                             ("extra_info", e.info), ("verification_method", e.method), ("verification_criteria", e.criteria)) if v})
         section = self.by_id[part[0]].item.section
         payload = {"rules": rules, "general_style": self.style, "requirements": [{**self._brief(i), "rules": self.by_id[i].rules} for i in part]}
+        if len(part) > 1 and not self._fits(payload):             # çok kurallı maddeler küçük pencereye sığmıyorsa bölünür
+            half = len(part) // 2
+            self._check(part[:half])
+            self._check(part[half:])
+            return
         if self.has_board:
             rails = {r["net"]: r["role"] for r in self.facts.rail_facts()}
             nets = list(dict.fromkeys(n for i in part for n in self._refs_in(self.by_id[i].item.text) if n in self.facts.nets))

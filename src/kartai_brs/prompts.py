@@ -109,7 +109,8 @@ REVIEW_CLASSIFY = REVIEW_ROLE + """
 
 TASK: assign to every requirement the review rules that are about the same kind of requirement. A rule has a classification
 ("topic"), sometimes an interface family and an example. Match by meaning (what is specified: generated voltage, ripple, inrush,
-UV protection, CAN bit rate...), not by similar names. Give at most 3 rules, best first; an empty list when no rule fits.
+UV protection, CAN bit rate...), not by similar names. Give every rule that really applies, at most 5, best first
+(a requirement that covers UV, OV and OC together gets the rules of all three); an empty list when no rule fits.
 Return {"items": [{"id": "M1", "rules": ["R2"]}]} with every given requirement exactly once."""
 
 REVIEW_CHECK = REVIEW_ROLE + """
