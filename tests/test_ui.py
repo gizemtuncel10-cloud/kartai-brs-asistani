@@ -5,8 +5,7 @@ import time
 
 import pytest
 from openpyxl import Workbook
-from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
+from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
 from kartai_brs import keystore
@@ -27,7 +26,9 @@ def wait(cond, ms=30000):
         if time.monotonic() - start > ms / 1000:
             faulthandler.dump_traceback(file=sys.__stderr__, all_threads=True)
             raise AssertionError("zaman aşımı")
-        QTest.qWait(10)
+        loop = QEventLoop()                  # QTest.qWait arka plan işini 15 kat yavaşlatıyor (GIL'i bırakmıyor)
+        QTimer.singleShot(10, loop.quit)
+        loop.exec()
     took = time.monotonic() - start
     if took > 3:
         print(f"yavaş bekleme: {took:.1f} sn", file=sys.__stderr__)
