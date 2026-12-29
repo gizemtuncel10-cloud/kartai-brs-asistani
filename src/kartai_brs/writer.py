@@ -1,0 +1,624 @@
+"""Modelle madde yazımı.
+
+1. Eşleştirme: Excel'deki her satır bir kuraldır; kartta karşılığı var mı ve hangi devre için, model söyler, kod dayanağı
+   denetler. Karşılığı olmayan kural yazılmaz, nedeni bildirilir.
+2. Yazım: uygulanan kurallar başlık başlık, yalnız ilgili parçaların ayrıntısıyla yazdırılır. Kuralı olmayan fonksiyonel
+   başlıklar kartın verisinden genel kalıpla yazılır.
+3. Denetim (kod): dayanak gerçek mi, sayı kartın verisinde var mı, örnekten kopyalanan değer ya da yer tutucu kalmış mı.
+
+Biten her çağrı diske yazılır; aynı girdiyle yeniden başlatınca sorulmaz.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import prompts
+from .board import Board, natural
+from .examples import Example, ExampleSheet, fold
+from .facts import BoardFacts
+from .llm.client import LLMError
+from .llm.json_call import Cancelled, EmptyAnswer, TokenEstimate, ask_json
+from .outline import Section
+from .quantity import find_quantities, fmt, known, pool_of
+from .requirements import Requirement, interface_requirements
+
+INPUT_RATIO = 0.55
+RULES_PER_MATCH = 8
+RULES_PER_WRITE = 5
+RETRY_WAITS = (20, 60)
+FATAL = {401, 403, 404}
+POWER_SECTION = "2.2"
+GENERAL_FLAG = "Bu konu için Excel'de kural yok; genel kalıpla yazıldı"
+_VAGUE = re.compile(r"\b(should|adequate(?:ly)?|sufficient(?:ly)?|appropriate(?:ly)?|approximately|user[- ]friendly)\b", re.I)
+_MUST_TR = re.compile(r"m[ae]l[ıi](?:d[ıi]r|lar|ler)?\b", re.I)
+_PLACEHOLDER = re.compile(r"\[(?!TBD\])[^\]]{2,}\]")
+
+
+@dataclass
+class Rule:
+    id: str
+    example: Example
+
+    def payload(self) -> dict:
+        e = self.example
+        return {k: v for k, v in (("id", self.id), ("topic", e.section), ("good_example", e.good), ("bad_example", e.bad),
+                                  ("extra_info", e.info), ("guidance", e.guidance)) if v}
+
+
+@dataclass
+class RuleResult:
+    rule: Rule
+    status: str                          # "written" | "skipped" | "failed"
+    reason: str = ""
+    sections: list[str] = field(default_factory=list)
+    count: int = 0
+
+
+@dataclass
+class WriteResult:
+    requirements: list[Requirement] = field(default_factory=list)
+    rules: list[RuleResult] = field(default_factory=list)
+    failures: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    cancelled: bool = False
+
+
+@dataclass
+class _Job:
+    """Tek model çağrısı. ``split`` işi küçültür (düşünen model cevap yazmadığında)."""
+    name: str
+    run: Callable[[], None]
+    split: Callable[[], list["_Job"]] | None = None
+
+
+def is_general(e: Example) -> bool:
+    return fold(e.section) in ("", "genel", "general", "all", "tum bolumler")
+
+
+def example_tokens(sheet: ExampleSheet | None) -> set[str]:
+    """Örneklerdeki VOLTAGE_LEVEL, [BOARD_NAME] gibi yer tutucular: çıktıda kalmamalı."""
+    text = " ".join(f"{e.good} {e.bad}" for e in sheet.examples) if sheet else ""
+    return set(re.findall(r"\b[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+\b", text))
+
+
+class Writer:
+    def __init__(self, board: Board, datasheets: dict | None, sheet: ExampleSheet | None, outline: list[Section],
+                 client, lang: str = "en", cache_dir: Path | None = None,
+                 log: Callable[[str], None] = lambda _m: None, progress: Callable[[int, int], None] = lambda _d, _t: None,
+                 cancelled: Callable[[], bool] = lambda: False, sleep: Callable[[float], None] = time.sleep) -> None:
+        self.board, self.outline, self.client, self.lang = board, outline, client, lang
+        self.facts = BoardFacts(board, datasheets)
+        self.sheet = sheet
+        examples = sheet.examples if sheet else []
+        self.rules = [Rule(f"R{e.row}", e) for e in examples if not is_general(e)]
+        self.style = [Rule(f"R{e.row}", e).payload() for e in examples if is_general(e)]
+        self.cache_dir, self.log, self.progress, self.cancelled, self.sleep = cache_dir, log, progress, cancelled, sleep
+        self.tokens = TokenEstimate()
+        self.placeholders = {t for t in example_tokens(sheet) if t not in self.facts.nets and f"/{t}" not in self.facts.nets}
+        self.example_values = pool_of(" ".join(f"{e.good} {e.bad}" for e in examples))
+        self.result = WriteResult()
+        self.targets: dict[str, list[dict]] = {}
+        self.reasons: dict[str, str] = {}
+        self.unmatched: set[str] = set()
+        self.done = self.total = 0
+
+    # --- çalıştırma --------------------------------------------------------
+    def run(self) -> WriteResult:
+        try:
+            self._run_jobs(self._match_jobs())
+            jobs = self._write_jobs()
+            self._run_jobs(jobs)
+            self._run_jobs(self._general_jobs() + [self._document_job()])
+            self._run_jobs([self._acronym_job()])
+        except Cancelled:
+            self.result.cancelled = True
+            self.result.notes.append("Durduruldu. Biten başlıklar saklandı; yeniden başlatınca kaldığı yerden sürer.")
+        self._finish()
+        return self.result
+
+    def _run_jobs(self, jobs: list[_Job]) -> None:
+        self.total += len(jobs)
+        failed = self._pass(jobs)
+        for wait in RETRY_WAITS:
+            if not failed:
+                return
+            self.log(f"{len(failed)} iş {wait} sn sonra yeniden denenecek: " + ", ".join(j.name for j, _e in failed))
+            for _ in range(wait):
+                if self.cancelled():
+                    raise Cancelled
+                self.sleep(1)
+            failed = self._pass([j for j, _e in failed], again=True)
+        for job, error in failed:
+            self.result.failures.append(f"{job.name}: {error}")
+
+    def _pass(self, jobs: list[_Job], again: bool = False) -> list[tuple[_Job, str]]:
+        failed, todo = [], list(jobs)
+        while todo:
+            job = todo.pop(0)
+            if self.cancelled():
+                raise Cancelled
+            self.progress(self.done, self.total)
+            try:
+                job.run()
+            except EmptyAnswer as exc:
+                parts = job.split() if job.split else []
+                if len(parts) > 1:
+                    self.log(f"{job.name}: model cevap yazmadı, iş {len(parts)} parçaya bölündü")
+                    self.total += len(parts) - 1
+                    todo = parts + todo
+                    continue
+                failed.append((job, str(exc)))
+                self.log(f"✗ {job.name}: {exc}")
+                continue
+            except LLMError as exc:
+                if exc.status in FATAL or not self.client.model.api_url:
+                    raise                                              # adres/anahtar yanlış: tekrar denemek boşuna
+                failed.append((job, str(exc)))
+                self.log(f"✗ {job.name}: {exc}")
+                continue
+            self.done += 1
+            self.log(f"✓ {job.name}")
+        self.progress(self.done, self.total)
+        return failed
+
+    def _ask(self, system: str, payload: dict, check) -> tuple[dict, list[str]]:
+        messages = [{"role": "system", "content": system},
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]
+        m = self.client.model
+        key = hashlib.sha256(json.dumps([prompts.PROMPT_VERSION, m.api_url, m.model_name, messages],
+                                        ensure_ascii=False).encode()).hexdigest()[:32]
+        path = self.cache_dir / f"{key}.json" if self.cache_dir else None
+        if path and path.is_file():
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                return saved["answer"], saved["errors"]
+            except (OSError, ValueError, KeyError):
+                pass
+        answer, errors = ask_json(self.client, messages, check, self.tokens, self.cancelled)
+        if path:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"answer": answer, "errors": errors}, ensure_ascii=False), encoding="utf-8")
+            except OSError as exc:
+                self.log(f"Kayıt yazılamadı: {exc}")
+        return answer, errors
+
+    @property
+    def budget(self) -> int:
+        """İstek için token: pencere × oran; cevap payı ayrıca pencereye sığmalı."""
+        m = self.client.model
+        return max(min(int(m.context_window * INPUT_RATIO), m.context_window - m.max_output_tokens) - 3_000, 1_500)
+
+    def _fits(self, payload) -> bool:
+        return self.tokens.of(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))) <= self.budget
+
+    # --- karta genel bakış -------------------------------------------------
+    def overview(self, level: int = 0) -> dict:
+        """Kural eşleştirme girdisi. ``level`` arttıkça kısalır (büyük kart)."""
+        f = self.facts
+        blocks = []
+        for b in self.board.blocks:
+            ics = [c for r in b.get("components") or [] if (c := f.parts.get(str(r)))
+                   and c.get("category") in ("ic", "discrete") and c.get("populated", True)]
+            entry = {"id": b.get("block_id"), "name": b.get("name"), "kind": b.get("kind"), "function": b.get("function")}
+            if level < 2:
+                entry["summary"] = str(b.get("summary") or "")[:800 if level == 0 else 250]
+            entry["parts"] = [" | ".join(str(x) for x in (c["refdes"], c.get("mpn"), c.get("type") or c.get("description"),
+                                                          str(c.get("datasheet_purpose") or "")[:160] if level == 0 else None) if x)
+                              for c in ics]
+            blocks.append(entry)
+        controls = []
+        for c in f.parts.values():
+            for p in c.get("control_pins") or []:
+                ext = f.external.get(str(p.get("net")))
+                if ext or level == 0:
+                    controls.append(f"{p.get('pin')} ({p.get('name')}) net {p.get('net')}, durum {p.get('state')}"
+                                    + (f", konnektör {', '.join(ext[:3])}" if ext else ", konnektöre çıkmıyor"))
+        out = {"board": self.board.name, "blocks": blocks, "rails": f.rail_facts(),
+               "external_nets": {n: v[:3] for n, v in sorted(f.external.items(), key=lambda x: natural(x[0]))},
+               "control_pins": controls,
+               "computed": [line for ref in f.parts for line in f.computed(ref)]}
+        if level >= 3:
+            out["external_nets"] = {n: v[:1] for n, v in out["external_nets"].items() if "$" not in n}
+            out.pop("computed")
+        return out
+
+    def _overview_fitting(self, extra) -> dict:
+        for level in range(4):
+            view = self.overview(level)
+            if self._fits([view, extra]):
+                break
+        else:
+            self.result.notes.append("Kart özeti girdi bütçesini aşıyor; Ayarlar'da bağlam penceresini kontrol edin.")
+        if level:
+            note = "Kart büyük olduğu için kural eşleştirmede blok özetleri kısaltıldı."
+            if note not in self.result.notes:
+                self.result.notes.append(note)
+        return view
+
+    # --- 1. eşleştirme -----------------------------------------------------
+    def _match_jobs(self) -> list[_Job]:
+        return [self._match_job(self.rules[i:i + RULES_PER_MATCH]) for i in range(0, len(self.rules), RULES_PER_MATCH)]
+
+    def _match_job(self, rules: list[Rule]) -> _Job:
+        def run():
+            items = [r.payload() for r in rules]
+            answer, _errors = self._ask(prompts.MATCH, {**self._overview_fitting(items), "rules": items},
+                                        lambda a: self._check_match(a, rules))
+            found = {str(x.get("id")): x for x in answer.get("rules") or [] if isinstance(x, dict)}
+            for r in rules:
+                x = found.get(r.id)
+                if x is None:
+                    self.unmatched.add(r.id)
+                    continue
+                self.unmatched.discard(r.id)
+                self.reasons[r.id] = str(x.get("reason") or "")
+                targets = [t for t in x.get("targets") or [] if isinstance(t, dict) and self._refs(t)]
+                self.targets[r.id] = targets if x.get("applies") == "yes" else []
+                if x.get("applies") == "yes" and not targets:
+                    self.reasons[r.id] = "Model uygulanır dedi ama kartta dayanak gösteremedi: " + self.reasons[r.id]
+
+        def split():
+            half = len(rules) // 2
+            return [self._match_job(rules[:half]), self._match_job(rules[half:])] if half else []
+        for r in rules:
+            self.unmatched.add(r.id)
+        return _Job(f"Kural eşleştirme {rules[0].id}-{rules[-1].id}", run, split)
+
+    def _refs(self, target: dict) -> list[str]:
+        return [str(r) for r in target.get("refs") or [] if self.facts.exists(str(r))]
+
+    def _check_match(self, answer: dict, rules: list[Rule]) -> list[str]:
+        items = {str(x.get("id")): x for x in answer.get("rules") or [] if isinstance(x, dict)}
+        errors = [f"rule {r.id} is missing" for r in rules if r.id not in items]
+        blocks = {b.get("block_id") for b in self.board.blocks}
+        for rid, x in items.items():
+            if x.get("applies") not in ("yes", "no"):
+                errors.append(f"{rid}: applies must be yes or no")
+            if x.get("applies") != "yes":
+                continue
+            if not x.get("targets"):
+                errors.append(f"{rid}: applies is yes but targets is empty")
+            for t in x.get("targets") or []:
+                errors += [f"{rid}: '{r}' does not exist on the board" for r in t.get("refs") or [] if not self.facts.exists(str(r))]
+                errors += [f"{rid}: block '{b}' does not exist" for b in t.get("blocks") or [] if b not in blocks]
+                if not t.get("refs"):
+                    errors.append(f"{rid}: target '{t.get('subject')}' has no refs")
+        return errors
+
+    # --- yerleştirme -------------------------------------------------------
+    def _section_for(self, rule: Rule, target: dict) -> Section | None:
+        """Excel'deki bölüm BRS başlığıysa orası; konnektörden giren güç 2.2; kalanı devrenin bulunduğu blok başlığı."""
+        name = fold(rule.example.section)
+        for s in self.outline:
+            if s.include and s.source and (name in (fold(s.title), fold(f"{s.number} {s.title}"))
+                                           or re.match(rf"{re.escape(s.number)}\.?\s+\D", name) and not s.functional):
+                if not s.functional:
+                    return s
+        if target.get("input_power") is True:
+            return next(s for s in self.outline if s.number == POWER_SECTION)
+        blocks = [str(b) for b in target.get("blocks") or []]
+        for ref in self._refs(target):                                  # model blok yazmadıysa dayanağın bloğu
+            c = self.facts.parts.get(ref) or self.facts.parts.get(ref.rpartition(".")[0])
+            if c and c.get("block_id"):
+                blocks.append(str(c["block_id"]))
+        return next((s for b in blocks for s in self.outline if s.functional and s.include and b in s.block_ids), None)
+
+    # --- 2. kurallarla yazım -----------------------------------------------
+    def _write_jobs(self) -> list[_Job]:
+        groups: dict[str, list[tuple[Rule, dict]]] = {}
+        for rule in self.rules:
+            for t in self.targets.get(rule.id) or []:
+                s = self._section_for(rule, t)
+                if s is None:
+                    self.reasons[rule.id] = "Devrenin bloğu Başlıklar ekranında seçili değil. " + self.reasons.get(rule.id, "")
+                    continue
+                groups.setdefault(s.title, []).append((rule, t))
+        jobs = []
+        for s in self.outline:
+            items = groups.get(s.title, [])
+            ids = list(dict.fromkeys(r.id for r, _t in items))
+            for i in range(0, len(ids), RULES_PER_WRITE):
+                part = set(ids[i:i + RULES_PER_WRITE])
+                jobs.append(self._write_job(s, [x for x in items if x[0].id in part]))
+        return jobs
+
+    def _write_job(self, section: Section, items: list[tuple[Rule, dict]]) -> _Job:
+        rules = list({r.id: r for r, _t in items}.values())
+
+        def run():
+            entries = [{**r.payload(), "targets": [{"subject": t.get("subject"), "refs": self._refs(t)}
+                                                   for q, t in items if q.id == r.id]} for r in rules]
+            refs = [x for _r, t in items for x in self._refs(t)]
+            blocks = [str(b) for _r, t in items for b in t.get("blocks") or []] + section.block_ids
+            extra = {"section": f"{section.number} {section.title}", "general_style": self.style, "rules": entries}
+            data = self._detail(refs, blocks, extra)
+            pool = pool_of(json.dumps(data, ensure_ascii=False)) | pool_of(" ".join(
+                f"{r.example.guidance} {r.example.info}" for r in rules))
+            answer, errors = self._ask(self._system(prompts.WRITE_RULES), {**extra, "data": data},
+                                       lambda a: self._check_written(a, pool, rules))
+            self._collect(section, answer, pool, data, {r.id: r for r in rules})
+            if errors:
+                self.log(f"{section.number}: düzeltilemeyen {len(errors)} sorun madde işaretlerine yazıldı")
+            for x in answer.get("skipped") or []:
+                if isinstance(x, dict) and x.get("reason"):
+                    self.reasons[str(x.get("rule"))] = str(x["reason"])
+
+        def split():
+            if len(rules) < 2:
+                return []
+            half = {r.id for r in rules[:len(rules) // 2]}
+            return [self._write_job(section, [x for x in items if x[0].id in half]),
+                    self._write_job(section, [x for x in items if x[0].id not in half])]
+        return _Job(f"{section.number} {section.title} ({', '.join(r.id for r in rules)})", run, split)
+
+    # --- 2b. kuralı olmayan fonksiyonel başlıklar ---------------------------
+    def _general_jobs(self) -> list[_Job]:
+        jobs = []
+        kinds = {str(b.get("block_id")): b.get("kind") for b in self.board.blocks}
+        for s in self.outline:
+            if not (s.functional and s.include) or not s.block_ids:
+                continue
+            ruled = {r.rule for r in self.result.requirements if r.section == s.title and r.rule}
+            if len(ruled) >= 3 or ruled and all(kinds.get(b) == "power" for b in s.block_ids):
+                continue
+            parts = [str(c) for b in self.board.blocks if str(b.get("block_id")) in s.block_ids for c in b.get("components") or []
+                     if self.facts.parts.get(str(c), {}).get("category") in ("ic", "discrete", "connector")]
+            jobs += [self._general_job(s, g, len(gs) > 1) for gs in [self._groups(s, parts)] for g in gs]
+        return jobs
+
+    def _groups(self, section: Section, parts: list[str]) -> list[list[str]]:
+        """Tam ayrıntı tek isteğe sığmıyorsa parçalar gruplara bölünür; her grup kendi ayrıntısıyla sorulur."""
+        groups, now = [], []
+        for ref in parts:
+            if now and not self._fits([self._context([*now, ref], section.block_ids, 0), self._style_examples()]):
+                groups.append(now)
+                now = []
+            now.append(ref)
+        return [*groups, now] if now or not groups else groups
+
+    def _style_examples(self) -> list[dict]:
+        picked = [r.payload() for r in self.rules if r.example.good and r.example.bad][:4]
+        return self.style + [{k: v for k, v in p.items() if k in ("good_example", "bad_example")} for p in picked]
+
+    def _general_job(self, section: Section, parts: list[str], part: bool) -> _Job:
+        def run():
+            extra = {"section": f"{section.number} {section.title}", "style_examples": self._style_examples(),
+                     "already_written": [r.text for r in self.result.requirements if r.section == section.title]}
+            data = self._detail(parts, section.block_ids, extra)
+            pool = pool_of(json.dumps(data, ensure_ascii=False))
+            answer, _errors = self._ask(self._system(prompts.WRITE_GENERAL), {**extra, "data": data},
+                                        lambda a: self._check_written(a, pool, None))
+            self._collect(section, answer, pool, data, {})
+
+        def split():
+            half = len(parts) // 2
+            return [self._general_job(section, parts[:half], True), self._general_job(section, parts[half:], True)] if half else []
+        return _Job(f"{section.number} {section.title}" + (f" ({parts[0]}…)" if part and parts else ""), run, split)
+
+    def _system(self, template: str) -> str:
+        return template.format(language=prompts.LANGUAGE[self.lang], shall=prompts.SHALL[self.lang])
+
+    # --- ayrıntı ------------------------------------------------------------
+    def _part(self, ref: str, level: int) -> dict:
+        f, c = self.facts, self.facts.parts[ref]
+        pins = [p for p in c.get("pins") or [] if p.get("net")]
+        out = {"ref": ref, "mpn": c.get("mpn"), "type": c.get("type"), "description": c.get("description"),
+               "block": c.get("block_id"), "role": c.get("role")}
+        reg = c.get("regulator_analysis") or {}
+        if reg:
+            out["converter"] = {"from": reg.get("input_net"), "to": reg.get("output_net"),
+                                "output": fmt(reg.get("expected_output"), "V"), "how": reg.get("expression")}
+        def pin_line(p):
+            ext = f.external.get(str(p.get("net")))
+            return " | ".join(str(x) for x in (
+                p.get("pin"), p.get("datasheet_name"), p.get("net"),
+                (p.get("effective_function") or p.get("datasheet_function")) if level < 2 else None,
+                p.get("board_connection") if level < 2 and p.get("net") not in f.rails else None,
+                f"konnektör: {', '.join(ext[:3])}" if ext else None) if x)
+        if level < 3:
+            out["computed"] = f.computed(ref)
+            out["specs"] = f.specs(ref)
+            out["pins"] = [pin_line(p) for p in pins]
+        if level == 0:
+            ds = f.datasheets.get(str(c.get("mpn")))
+            out["purpose"] = str((ds.purpose if ds else None) or c.get("datasheet_purpose") or "")[:1500]
+            out["expected_operation"] = c.get("expected_operation")
+            out["circuit"] = [{k: x.get(k) for k in ("configuration", "gain", "gain_unit", "gain_expression")}
+                              for x in c.get("circuit_analysis") or []]
+            out["control_pins"] = [f"{p.get('pin')} {p.get('name')}: {p.get('state')}" for p in c.get("control_pins") or []]
+        return {k: v for k, v in out.items() if v not in (None, "", [], {})}
+
+    def _context(self, refs: list[str], blocks: list[str], level: int) -> dict:
+        f = self.facts
+        direct = list(dict.fromkeys(p for r in refs if (p := r if r in f.parts else r.rpartition(".")[0]) in f.parts))
+        nets = {r for r in refs if r in f.nets}
+        rails = f.rail_facts()
+        for r in rails:                                          # rayı üreten dönüştürücünün özellikleri de gerekir
+            if r["net"] in nets:
+                direct += [p["part"] for p in r["produced_by"] if p["part"] in f.parts and p["part"] not in direct]
+        others = [str(c) for b in self.board.blocks if str(b.get("block_id")) in blocks for c in b.get("components") or []
+                  if f.parts.get(str(c), {}).get("category") in ("ic", "discrete") and str(c) not in direct]
+        return {"board": self.board.name,
+                "blocks": [{k: b.get(k) for k in ("block_id", "name", "function", "summary", "signal_flow")}
+                           for b in self.board.blocks if str(b.get("block_id")) in blocks],
+                "rails": rails, "parts": [self._part(p, level) for p in direct],
+                "other_parts_in_block": [" | ".join(str(x) for x in (p, f.parts[p].get("mpn"), f.parts[p].get("type"),
+                                                                      f.parts[p].get("role")) if x) for p in dict.fromkeys(others)],
+                "net_connections": {n: [f"{r}.{p}" for r, p in f.net_pins[n]][:15] for n in sorted(nets) if n not in f.rails},
+                "external_nets": {n: f.external[n][:3] for n in sorted(nets) if n in f.external}}
+
+    def _detail(self, refs: list[str], blocks: list[str], extra) -> dict:
+        for level in range(4):
+            data = self._context(refs, blocks, level)
+            if self._fits([data, extra]):
+                break
+        else:
+            data["rails"] = [r for r in data["rails"] if r["net"] in refs]
+            data["other_parts_in_block"] = []
+        if level >= 2:
+            self.result.notes.append(f"{extra['section']}: veri girdi bütçesine sığmadı, pin ve datasheet ayrıntısı kısaltıldı.")
+        return data
+
+    # --- 3. denetim ----------------------------------------------------------
+    def problems(self, text: str, pool) -> list[str]:
+        """Maddenin metnindeki sorunlar (İngilizce: modele geri gider)."""
+        out = []
+        if self.lang == "en" and not re.search(r"\bshall\b", text):
+            out.append('no "shall"')
+        if self.lang == "tr" and not _MUST_TR.search(text):
+            out.append('no "-malıdır/-melidir"')
+        left = _PLACEHOLDER.findall(text) + sorted(t for t in self.placeholders if re.search(rf"(?<!\w){re.escape(t)}(?!\w)", text))
+        out += [f"placeholder left: {x}" for x in left]
+        out += [f"vague word: {m}" for m in dict.fromkeys(_VAGUE.findall(text))]
+        out += self._unknown_values(text, pool)
+        prefixes = {re.match(r"[A-Za-z]+", r).group(0) for r in self.facts.parts if re.match(r"[A-Za-z]+\d", r)}
+        words = set(re.findall(r"(?<![\w$/])[A-Z]{1,4}\d+(?![\w])", text))
+        nets = " ".join(self.facts.nets)
+        out += [f"{w} is not on the board" for w in sorted(words)
+                if re.match(r"[A-Z]+", w).group(0) in prefixes and w not in self.facts.parts and w not in nets]
+        if {fold(e.bad) for e in (self.sheet.examples if self.sheet else []) if e.bad} & {fold(text)}:
+            out.append("text is identical to a bad example")
+        return out
+
+    def _unknown_values(self, text: str, pool) -> list[str]:
+        out = []
+        for q, raw, at in find_quantities(text):
+            if re.match(r"\W*(bandwidth|bant)", text[at + len(raw):], re.I) or known(q, pool) or q[0] == 0:
+                continue
+            why = "copied from the example" if known(q, self.example_values) else "not in the given data"
+            out.append(f"value {raw} is {why}; use the board's value or TBD")
+        return out
+
+    def _check_written(self, answer: dict, pool, rules: list[Rule] | None) -> list[str]:
+        items = answer.get("requirements")
+        if not isinstance(items, list):
+            return ['"requirements" list is missing']
+        errors, seen = [], set()
+        for i, x in enumerate(items, 1):
+            if not isinstance(x, dict) or not str(x.get("text") or "").strip():
+                errors.append(f"requirement {i}: text is missing")
+                continue
+            errors += [f"requirement {i}: {p}" for p in self.problems(str(x["text"]), pool)]
+            basis = [str(b) for b in x.get("basis") or []]
+            errors += [f"requirement {i}: basis '{b}' does not exist on the board" for b in basis if not self.facts.exists(b)]
+            if not basis:
+                errors.append(f"requirement {i}: basis is empty")
+            if rules is not None:
+                if x.get("rule") not in {r.id for r in rules}:
+                    errors.append(f"requirement {i}: unknown rule '{x.get('rule')}'")
+                seen.add(x.get("rule"))
+        if rules is not None:
+            seen |= {x.get("rule") for x in answer.get("skipped") or [] if isinstance(x, dict)}
+            errors += [f"rule {r.id} is neither written nor skipped" for r in rules if r.id not in seen]
+        return errors
+
+    def _collect(self, section: Section, answer: dict, pool, data: dict, rules: dict[str, Rule]) -> None:
+        have = {fold(r.text) for r in self.result.requirements}
+        computed = pool_of(" ".join(line for p in data["parts"] for line in p.get("computed", []) if "hesaplanan" in line))
+        specs = pool_of(" ".join(str(v) for p in data["parts"] for v in (p.get("specs") or {}).values()))
+        for x in answer.get("requirements") or []:
+            text = " ".join(str(x.get("text") or "").split()) if isinstance(x, dict) else ""
+            if not text or fold(text) in have:
+                continue
+            have.add(fold(text))
+            rule = rules.get(str(x.get("rule")))
+            basis = [str(b) for b in x.get("basis") or [] if self.facts.exists(str(b))]
+            flags = [] if rule else [GENERAL_FLAG]
+            if "TBD" in text:
+                flags.append("TBD değeri tamamlayın")
+            quantities = [q for q, _r, _a in find_quantities(text)]
+            if any(q[1] == "A" and known(q, specs) and not known(q, computed) for q in quantities):
+                flags.append("Akım datasheet kapasitesinden türetildi, onaylayın")
+            rails = {q for r in data["rails"] for q in pool_of(str(r["voltage"]))}
+            if any(known(q, computed) and not known(q, specs | rails) for q in quantities):
+                flags.append("Değer dirençlerden hesaplandı, onaylayın")
+            left = self.problems(text, pool)
+            if left:
+                flags.append("Düzeltin: " + "; ".join(_tr(p) for p in left))
+            if not basis:
+                flags.append("Kartta dayanağı gösterilemedi")
+            note = str(x.get("note") or "").strip()
+            self.result.requirements.append(Requirement(
+                section.title, text, basis=", ".join(basis) + (f" — {note}" if note else ""), flag="; ".join(flags),
+                rule=rule.id if rule else ""))
+
+    # --- giriş metinleri ve kısaltmalar --------------------------------------
+    def _document_job(self) -> _Job:
+        def run():
+            view = self._overview_fitting([])
+            view.pop("control_pins", None)
+            pool = pool_of(json.dumps(view, ensure_ascii=False))
+
+            def check(a):
+                errors = [f"{k} is missing" for k in ("purpose", "scope", "architecture") if not str(a.get(k) or "").strip()]
+                return errors + [f"{k}: {p}" for k in ("purpose", "scope", "architecture")
+                                 for p in self._unknown_values(str(a.get(k) or ""), pool)]
+            answer, _errors = self._ask(self._system(prompts.WRITE_DOCUMENT), view, check)
+            for key, number in (("purpose", "1.1"), ("scope", "1.2"), ("architecture", "3.1")):
+                text = str(answer.get(key) or "").strip()
+                section = next(s for s in self.outline if s.number == number)
+                if text:
+                    left = self._unknown_values(text, pool)
+                    self.result.requirements.append(Requirement(
+                        section.title, text, kind="Information", basis="Şematik analiz özeti",
+                        flag="Düzeltin: " + "; ".join(_tr(p) for p in left) if left else ""))
+        return _Job("Giriş ve mimari metinleri", run)
+
+    def _acronym_job(self) -> _Job:
+        def run():
+            nets = {n.lstrip("/") for n in self.facts.nets}
+            words = {w for r in self.result.requirements for w in re.findall(r"(?<![\w$+\-/.])[A-Z][A-Z0-9]{1,6}(?![\w$])", r.text)}
+            terms = sorted((words | {"BRS"}) - nets - set(self.facts.parts) - {"TBD"})
+            answer, _errors = self._ask(prompts.WRITE_ACRONYMS.format(language=prompts.LANGUAGE[self.lang]), {"terms": terms},
+                                        lambda a: [] if isinstance(a.get("acronyms"), list) else ['"acronyms" list is missing'])
+            rows = [[str(x["term"]), str(x.get("meaning") or "TBD")] for x in answer["acronyms"]
+                    if isinstance(x, dict) and x.get("term") in terms]
+            if rows:
+                head = ["Kısaltma", "Açıklama"] if self.lang == "tr" else ["Acronym", "Definition"]
+                title = next(s.title for s in self.outline if s.number == "1.4")
+                self.result.requirements.append(Requirement(
+                    title, "Kısaltmalar" if self.lang == "tr" else "Acronyms", kind="Information", basis="Yazılan maddeler",
+                    caption=title, table=[head, *sorted(rows)], flag="Açılımları kontrol edin"))
+        return _Job("Kısaltmalar", run)
+
+    # --- sonuç ----------------------------------------------------------------
+    def _finish(self) -> None:
+        r = self.result
+        written = {}
+        for q in r.requirements:
+            if q.rule:
+                written.setdefault(q.rule, []).append(q.section)
+        for rule in self.rules:
+            done = written.get(rule.id, [])
+            reason = self.reasons.get(rule.id, "")
+            if done:
+                r.rules.append(RuleResult(rule, "written", reason, list(dict.fromkeys(done)), len(done)))
+            elif rule.id in self.unmatched or self.targets.get(rule.id) and any(re.search(rf"\b{rule.id}\b", f) for f in r.failures):
+                r.rules.append(RuleResult(rule, "failed", "Durduruldu" if r.cancelled else "Model cevabı alınamadı"))
+            elif r.cancelled and self.targets.get(rule.id):
+                r.rules.append(RuleResult(rule, "failed", "Durduruldu"))
+            else:
+                r.rules.append(RuleResult(rule, "skipped", reason or "Aynı madde başka bir kuralla yazıldı"))
+        order = {s.title: i for i, s in enumerate(self.outline)}
+        r.requirements = interface_requirements(self.board, self.lang) + r.requirements
+        r.requirements.sort(key=lambda q: order.get(q.section, len(order)))
+
+
+_TR = (("placeholder left:", "yer tutucu kaldı:"), ("vague word:", "belirsiz ifade:"), ("is not on the board", "kartta yok"),
+       ("text is identical to a bad example", "kötü örnekle aynı"), ('no "shall"', '"shall" yok'),
+       ('no "-malıdır/-melidir"', '"-malıdır" yok'),
+       ("copied from the example; use the board's value or TBD", "örnekten kopyalanmış olabilir"),
+       ("not in the given data; use the board's value or TBD", "kartın verisinde yok"), ("value ", ""), (" is ", " "))
+
+
+def _tr(problem: str) -> str:
+    for a, b in _TR:
+        problem = problem.replace(a, b)
+    return problem

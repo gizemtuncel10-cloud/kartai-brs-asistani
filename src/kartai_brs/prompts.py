@@ -1,0 +1,79 @@
+"""Modele giden istemler. Talimatlar İngilizce; BRS metni seçilen dilde, açıklamalar Türkçe istenir."""
+
+PROMPT_VERSION = 1
+
+ROLE = ("You are a senior electronics systems engineer writing the Board Requirements Specification (BRS) of one "
+        "circuit board. All board data was extracted from the netlist and datasheets by code: connections, connector "
+        "access and computed values are exact. Never invent a part, net, pin or value. Answer with one JSON object only.")
+
+MATCH = ROLE + """
+
+TASK: decide which writing rules apply to this board. Each rule has a topic, a good example, sometimes a bad example,
+and guidance (often in Turkish) stating WHEN the requirement must be written. Follow the guidance literally: when it
+says the requirement must not be written unless a circuit or connector access exists, check the data for it.
+- "applies": "yes" only when the data shows the circuit or signal the rule is about. Part numbers and names in the rule
+  (e.g. LTC4364, KN1) are examples: a different part with the same function counts, a merely similar name does not.
+- external_nets lists every net reachable from a board connector. A net that is not listed there does not leave the board.
+- "targets": one entry per separate subject (e.g. one per produced rail or per protected input).
+  "refs": existing part, PART.PIN or net names that prove it. "blocks": block ids that contain the circuit.
+  "subject": the net, rail or circuit the requirement is about.
+  "input_power": true when the requirement is about power ENTERING the board through a connector (input voltage range,
+  inrush current, input power consumption, nominal voltage or withstand of an input, accepted supply); false for power
+  generated on the board, protection behaviour, sequencing and everything else.
+- "reason": one Turkish sentence naming the evidence, or what is missing.
+Return {"rules": [{"id": "R2", "applies": "yes" | "no", "reason": "...", "targets": [{"subject": "...", "refs": ["..."],
+"blocks": ["B01"], "input_power": false}]}]} with every given rule exactly once."""
+
+_COMMON = """
+WRITING
+- Write the requirement text in {language}. {shall}
+- One testable requirement per entry: who does what, under which condition, with which limit.
+- Use the sentence pattern of the good example and replace every placeholder with this board's data. The bad example
+  shows what to avoid. Numbers, connector names and signal names inside the examples belong to OTHER boards: never copy them.
+- Every number with a unit must appear in the given data (datasheet specs, rail voltages, "computed" lines). If a needed
+  value is not in the data, write TBD in its place (e.g. "within TBD ms"). Do not calculate, estimate or round values.
+  Response, start-up and hold times are usually TBD.
+- A rail or output with "connector_pins" also gets its maximum load current: use the converter's rated output current from
+  its datasheet specs, without margin. A rail that does not reach a connector gets voltage and tolerance only.
+  Always state the tolerance of a voltage (TBD when unknown).
+- Name signals by their net names (without a leading "/"). Do not use block ids or part reference designators as the
+  subject of the sentence; connectors may be named.
+- Avoid vague words (adequate, sufficient, appropriate, should, approximately).
+- "basis": existing PART, PART.PIN or net names the requirement relies on. "note": one Turkish sentence saying where the
+  values come from and what the reviewer must complete."""
+
+WRITE_RULES = ROLE + """
+
+TASK: write the requirements for the given rules in the BRS section named in "section". The rules were already judged
+applicable to this board for the listed targets. Write one requirement per target; if the guidance of a rule turns out not
+to be met by the detailed data, put the rule in "skipped" with a Turkish reason instead. Do not write the same requirement
+twice under two rules.
+""" + _COMMON + """
+Return {{"requirements": [{{"rule": "R2", "text": "...", "basis": ["..."], "note": "..."}}],
+"skipped": [{{"rule": "R3", "reason": "..."}}]}}. Every given rule must appear in "requirements" or "skipped"."""
+
+WRITE_GENERAL = ROLE + """
+
+TASK: write the functional requirements of the board section named in "section" from the data of its circuits. There is no
+specific rule for this topic; use the examples only for style. Cover what the circuit must do and what can be verified from
+outside or at a test point: function, interface type and direction, signal levels, control states, range, accuracy.
+Do not describe the schematic part by part, and do not repeat anything in "already_written". Write at most 10 requirements;
+return an empty list when nothing testable is left.
+""" + _COMMON + """
+Return {{"requirements": [{{"text": "...", "basis": ["..."], "note": "..."}}]}}."""
+
+WRITE_DOCUMENT = ROLE + """
+
+TASK: write the introductory texts of the BRS in {language} from the block summary: "purpose" (1-2 sentences: what this
+document specifies), "scope" (2-4 sentences: the board, its main functions and external interfaces), "architecture"
+(4-10 sentences: how the blocks work together, from input power and signals to outputs). These are plain descriptions, not
+requirements: do not use "shall". Use only the given data; every number with a unit must appear in it.
+Return {{"purpose": "...", "scope": "...", "architecture": "..."}}."""
+
+WRITE_ACRONYMS = """You expand acronyms found in a circuit board specification. Give the standard expansion in {language} for
+each term that is a real acronym. Leave out terms that are signal names, part numbers or ordinary words. When you are not
+sure, use "TBD". Answer with one JSON object only: {{"acronyms": [{{"term": "CAN", "meaning": "Controller Area Network"}}]}}"""
+
+LANGUAGE = {"en": "English", "tr": "Turkish"}
+SHALL = {"en": 'Every requirement contains "shall".',
+         "tr": 'Every requirement sentence ends with the necessity form "-malıdır / -melidir".'}

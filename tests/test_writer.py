@@ -1,0 +1,213 @@
+import json
+
+import pytest
+
+from kartai_brs.board import Board
+from kartai_brs.config import ModelConfig
+from kartai_brs.examples import Example, ExampleSheet
+from kartai_brs.facts import BoardFacts
+from kartai_brs.llm.client import ChatResult, LLMError
+from kartai_brs.llm.json_call import ask_json, trim_repetition
+from kartai_brs.outline import build_outline
+from kartai_brs.quantity import find_quantities, parse_ohm
+from kartai_brs.writer import Writer
+
+
+def part(ref, cat, nets, **kw):
+    pins = [{"pin": str(i), "net": n} if isinstance(n, str) else {"pin": str(i), "net": n[1], "datasheet_name": n[0]}
+            for i, n in enumerate(nets, 1)]
+    return {"refdes": ref, "category": cat, "mpn": f"SYN-{ref}", "populated": True, "pins": pins, **kw}
+
+
+@pytest.fixture
+def power_doc():
+    rail = lambda n, v, t="positive_supply": {"net": n, "type": t, "nominal_voltage": v}  # noqa: E731
+    return {
+        "meta": {"board_name": "SYNPWR"},
+        "verified_rails": [rail("VIN", 24.0), rail("VIN_F", 24.0), rail("5V0", 5.0), rail("1V8", 1.8), rail("GND", 0, "ground")],
+        "blocks": [
+            {"block_id": "B01", "name": "Power Generation", "kind": "power", "function": "5V0 ve 1V8", "components": ["U1", "U2", "U3", "R1", "R2", "R3", "F1"]},
+            {"block_id": "B02", "name": "CAN Interface", "kind": "functional", "function": "CAN", "components": ["U4", "R9"]}],
+        "components": [
+            part("J1", "connector", ["VIN", "GND", "5V0", "CAN_IO"], block_id="B02"),
+            part("F1", "discrete", ["VIN", "VIN_F"], type="Fuse", block_id="B01"),
+            part("U1", "ic", [("IN", "VIN_F"), ("OUT", "5V0"), ("GND", "GND")], block_id="B01", type="Regulator",
+                 datasheet_specs={"Çıkış akımı": "3 A", "Çıkış doğruluğu": "±2 %"},
+                 regulator_analysis={"input_net": "VIN_F", "output_net": "5V0", "expected_output": 5.0}),
+            part("U2", "ic", [("IN", "5V0"), ("OUT", "1V8")], block_id="B01", type="LDO", datasheet_specs={"Çıkış akımı": "500 mA"}),
+            part("U3", "ic", [("UV", "UV_NODE"), ("SNS", "VIN_F"), ("OUT", "VOUT")], block_id="B01", type="Surge stopper",
+                 datasheet_specs={"UV eşik gerilimi": "1.25 V", "Akım algılama eşiği": "50 mV"}),
+            part("R1", "passive", ["VIN_F", "UV_NODE"], value="90k"), part("R2", "passive", ["UV_NODE", "GND"], value="10k"),
+            part("R3", "passive", ["VIN_F", "VOUT"], value="0.01"),
+            part("U4", "ic", [("CANH", "CAN_H")], block_id="B02", type="CAN transceiver"),
+            part("R9", "passive", ["CAN_H", "CAN_IO"], value="33R")],
+        "test_knowledge": {
+            "power_tree_code": [
+                {"rail": "VIN", "source": "J1.1", "source_kind": "giriş konnektörü"},
+                {"rail": "VIN_F", "source": "F1", "source_kind": "filtre/köprü", "input_rail": "VIN"},
+                {"rail": "5V0", "source": "U1", "source_kind": "regülatör", "input_rail": "VIN_F"},
+                {"rail": "1V8", "source": "U2", "source_kind": "regülatör", "input_rail": "5V0"}],
+            "test_points": [{"refdes": "TP1", "net": "5V0", "expected_voltage": 5.0}]}}
+
+
+SHEET = ExampleSheet([
+    Example("Power Generation", "The block shall provide [OUT_SIGNAL] as [V_LEVEL ± TOL] over the max load of [I_LEVEL].",
+            "Block shall generate power.", 2, guidance="Gerilim üreten entegre varsa yaz"),
+    Example("Power Generation", "The inrush current shall not exceed 17 A peak.", "Inrush current should be low.", 3),
+    Example("ORING", "The board shall select the higher input.", "", 4, guidance="Çift giriş yoksa oluşturma"),
+    Example("Genel", "Use short sentences", "", 5)])
+
+MATCH = {"R2": {"applies": "yes", "reason": "U1 ve U2", "targets": [
+            {"subject": "5V0", "refs": ["U1", "5V0"], "blocks": ["B01"]}, {"subject": "1V8", "refs": ["U2", "1V8"], "blocks": ["B01"]}]},
+         "R3": {"applies": "yes", "reason": "VIN konnektörden", "targets": [
+            {"subject": "VIN", "refs": ["VIN"], "blocks": ["B01"], "input_power": True}]},
+         "R4": {"applies": "no", "reason": "Tek giriş var", "targets": []}}
+TEXTS = {"R2": [("The Power Generation Block shall provide 5V0 as 5 V ± 2 % over the max load of 3 A.", ["U1"]),
+                ("The Power Generation Block shall provide 1V8 as 1.8 V ± TBD.", ["U2.2"])],
+         "R3": [("The inrush current on VIN shall not exceed TBD A at 24 V.", ["VIN"])]}
+
+
+class FakeClient:
+    """İstekteki işi tanıyıp cevap üreten sahte model. ``hook(kind, payload)`` cevabı değiştirebilir."""
+
+    def __init__(self, hook=lambda kind, payload: None):
+        self.model = ModelConfig(api_url="https://x", model_name="m")
+        self.hook, self.calls = hook, []
+
+    def chat(self, messages):
+        system, payload = messages[0]["content"], json.loads(messages[1]["content"])
+        kind = ("match" if "decide which writing rules" in system else "rules" if "for the given rules" in system else
+                "general" if "no\nspecific rule" in system else "document" if "introductory" in system else "acronyms")
+        self.calls.append((kind, payload, messages))
+        answer = self.hook(kind, payload)
+        if isinstance(answer, (Exception, ChatResult)):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        if answer is None:
+            answer = {
+                "match": lambda: {"rules": [{"id": r["id"], **MATCH[r["id"]]} for r in payload["rules"]]},
+                "rules": lambda: {"requirements": [{"rule": r["id"], "text": t, "basis": b, "note": "Datasheet"}
+                                                   for r in payload["rules"] for t, b in TEXTS[r["id"]]]},
+                "general": lambda: {"requirements": [{"text": "The board shall provide a CAN interface on J1.", "basis": ["U4", "CAN_IO"]}]},
+                "document": lambda: {"purpose": "P", "scope": "S", "architecture": "24 V input."},
+                "acronyms": lambda: {"acronyms": [{"term": "CAN", "meaning": "Controller Area Network"}, {"term": "ZZZ", "meaning": "x"}]},
+            }[kind]()
+        return result(answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False))
+
+
+def result(text, finish="stop", reasoning="", tokens=50):
+    return ChatResult(text, finish, 1000, tokens, "m", 0.1, 3000, reasoning=reasoning)
+
+
+def make(doc, client, tmp_path, **kw):
+    board = Board(tmp_path / "b.json", doc)
+    return Writer(board, {}, SHEET, build_outline(board), client, cache_dir=tmp_path / "c", sleep=lambda _s: None, **kw)
+
+
+def test_quantities_and_ohms():
+    values = lambda t: [q for q, _r, _a in find_quantities(t)]  # noqa: E731
+    assert values("3V3, 7 - 25 V, 300mA") == [(3.3, "V"), (7.0, "V"), (25.0, "V"), (0.3, "A")]
+    assert values("5 V ± 2 % within 10 ms") == [(5.0, "V"), (2.0, "%"), (0.01, "s")]
+    assert [parse_ohm(x) for x in ("4K99", "RES,10K,1%,0402", "10mR", "100nF", "0R")] == [4990, 10000, 0.01, None, 0]
+
+
+def test_facts(power_doc, tmp_path):
+    f = BoardFacts(Board(tmp_path / "b.json", power_doc))
+    assert f.external["CAN_H"] == ["J1.4 (R9 üzerinden)"] and "1V8" not in f.external
+    roles = {r["net"]: r["role"] for r in f.rail_facts()}
+    assert roles == {"VIN": "board_input", "VIN_F": "board_input", "5V0": "board_output", "1V8": "internal"}
+    text = " ".join(f.computed("U3"))
+    assert "VIN_F = 12.5 V (hesaplanan)" in text and "akım 5 A (hesaplanan)" in text
+    assert f.exists("U1.2") and f.exists("5V0") and not f.exists("U1.9") and not f.exists("U99")
+
+
+def test_run_places_flags_and_reports(power_doc, tmp_path):
+    client = FakeClient()
+    r = make(power_doc, client, tmp_path).run()
+    by = {q.text: q for q in r.requirements}
+    first = by[TEXTS["R2"][0][0]]
+    assert first.section == "Power Generation" and first.rule == "R2" and first.basis.startswith("U1 —")
+    assert first.flag == "Akım datasheet kapasitesinden türetildi, onaylayın"
+    assert by[TEXTS["R2"][1][0]].flag == "TBD değeri tamamlayın"
+    assert by[TEXTS["R3"][0][0]].section == "Power Interface Requirements"
+    can = by["The board shall provide a CAN interface on J1."]
+    assert can.section == "CAN Interface" and "genel kalıpla" in can.flag and not can.rule
+    assert {x.rule.id: x.status for x in r.rules} == {"R2": "written", "R3": "written", "R4": "skipped"}
+    assert next(x for x in r.rules if x.rule.id == "R4").reason == "Tek giriş var"
+    assert [q for q in r.requirements if q.section.startswith("Acronyms")][0].table[1:] == [["CAN", "Controller Area Network"]]
+    order = [q.section for q in r.requirements]
+    assert order[0] == "Purpose" and order[-1] == "TESTABILITY REQUIREMENTS" and not r.failures
+    write = next(p for k, p, _m in client.calls if k == "rules" and p["section"].startswith("3."))
+    assert {p["ref"] for p in write["data"]["parts"]} == {"U1", "U2"}
+    assert write["general_style"][0]["good_example"] == "Use short sentences"
+
+    again = FakeClient(lambda *_a: AssertionError("sorulmamalı"))
+    assert [q.text for q in make(power_doc, again, tmp_path).run().requirements] == [q.text for q in r.requirements]
+
+
+def test_copied_example_value_and_placeholder_are_corrected_or_flagged(power_doc, tmp_path):
+    bad = {"requirements": [{"rule": "R3", "text": "The inrush current of [INPUT] shall not exceed 17 A at 24 V on U77.", "basis": ["VIN"]}]}
+    client = FakeClient(lambda k, p: bad if k == "rules" and p["rules"][0]["id"] == "R3" else None)
+    r = make(power_doc, client, tmp_path).run()
+    q = next(q for q in r.requirements if "17 A" in q.text)
+    assert "örnekten kopyalanmış" in q.flag and "yer tutucu" in q.flag and "U77 kartta yok" in q.flag
+    asked = [m for k, p, m in client.calls if k == "rules" and p["rules"][0]["id"] == "R3"]
+    assert len(asked) == 4 and "copied from the example" in asked[1][-1]["content"]
+
+
+def test_unknown_match_ref_is_not_used(power_doc, tmp_path):
+    def hook(kind, payload):
+        if kind == "match":
+            return {"rules": [{"id": r["id"], "applies": "yes", "reason": "x", "targets": [{"subject": "s", "refs": ["U99"]}]}
+                              for r in payload["rules"]]}
+    r = make(power_doc, FakeClient(hook), tmp_path).run()
+    assert {x.status for x in r.rules} == {"skipped"} and "dayanak gösteremedi" in r.rules[0].reason
+
+
+def test_empty_thinking_answer_splits_the_job(power_doc, tmp_path):
+    client = FakeClient(lambda k, p: result("", "length", "düşünme") if k == "match" and len(p["rules"]) > 1 else None)
+    r = make(power_doc, client, tmp_path).run()
+    assert [len(p["rules"]) for k, p, _m in client.calls if k == "match"] == [3, 1, 2, 1, 1] and not r.failures
+
+
+def test_failed_section_is_retried_then_reported(power_doc, tmp_path):
+    logs, state = [], {"n": 0}
+
+    def hook(kind, payload):
+        if kind == "rules" and payload["rules"][0]["id"] == "R3":
+            return LLMError("Zaman aşımı")
+        if kind == "general" and state["n"] == 0:
+            state["n"] = 1
+            return LLMError("geçici")
+    r = make(power_doc, FakeClient(hook), tmp_path, log=logs.append).run()
+    assert len(r.failures) == 1 and "R3" in r.failures[0]
+    assert {x.rule.id: x.status for x in r.rules}["R3"] == "failed"
+    assert any(q.section == "CAN Interface" for q in r.requirements)
+    with pytest.raises(LLMError):
+        make(power_doc, FakeClient(lambda *_a: LLMError("401", status=401)), tmp_path / "x").run()
+
+
+def test_cancel_keeps_finished_calls(power_doc, tmp_path):
+    client = FakeClient()
+    r = make(power_doc, client, tmp_path, cancelled=lambda: len(client.calls) >= 1).run()
+    assert r.cancelled and len(client.calls) == 1 and len(list((tmp_path / "c").iterdir())) == 1
+
+
+def test_small_window_still_fits(power_doc, tmp_path):
+    client = FakeClient()
+    client.model.context_window, client.model.max_output_tokens = 9_000, 2_000
+    power_doc["components"][2]["datasheet_specs"] |= {f"Alan {i}": "uzun açıklama " * 20 for i in range(40)}
+    w = make(power_doc, client, tmp_path)
+    r = w.run()
+    assert not r.failures and any("bütçesine sığmadı" in n for n in r.notes)
+    assert max(len(json.dumps(p, ensure_ascii=False)) for _k, p, _m in client.calls) < 3 * 9_000
+
+
+def test_cut_answer_is_continued_and_loop_trimmed():
+    full = json.dumps({"a": "".join(chr(65 + i % 26) + str(i) for i in range(30)), "b": [1, 2, 3]})
+    parts = [result(full[:40], "length"), result(full[30:])]
+    client = type("C", (), {"model": ModelConfig(), "chat": lambda self, m: parts.pop(0)})()
+    assert ask_json(client, [], lambda o: [])[0] == json.loads(full)
+    unit = "".join(f'{{"n": {i}}},' for i in range(60))
+    assert trim_repetition(unit * 6) == unit and trim_repetition(unit) is None

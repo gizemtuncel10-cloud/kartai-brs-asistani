@@ -17,6 +17,7 @@ from .pages.review_page import ReviewPage
 from .pages.settings_page import SettingsPage
 from .pages.write_page import WritePage
 from .state import AppState
+from .workers import shutdown
 
 STEP_TITLES = ["1. Ayarlar", "2. Girdi", "3. Başlıklar", "4. Yazım", "5. İnceleme", "6. Çıktı"]
 APP_NAME = "KartAI"
@@ -83,6 +84,7 @@ class MainWindow(QMainWindow):
 
         self.step_list.currentRowChanged.connect(self._on_step_changed)
         self.settings_page.config_saved.connect(self.write_page.refresh)
+        self.state.save_failed.connect(lambda m: self.statusBar().showMessage(m, 10000))
         self.step_list.setCurrentRow(0)
         self.statusBar().showMessage("Hazır. Veri yalnız Ayarlar'da girdiğiniz sunucuya gönderilir.")
 
@@ -161,3 +163,9 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(index)
         self.back_button.setEnabled(index > 0)
         self.next_button.setEnabled(index < len(self.pages) - 1)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt adı
+        self.write_page.stop()
+        self.state.flush()
+        shutdown()
+        super().closeEvent(event)

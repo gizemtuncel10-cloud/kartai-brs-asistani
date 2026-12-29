@@ -1,11 +1,12 @@
 """Ekranlar arasında paylaşılan durum."""
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..board import Board, DatasheetScan
+from ..draft import load_draft, save_draft
 from ..examples import ExampleSheet
-from ..outline import Section
+from ..outline import Section, build_outline
 from ..requirements import Requirement
 
 
@@ -13,6 +14,8 @@ class AppState(QObject):
     inputs_changed = Signal()
     outline_changed = Signal()
     requirements_changed = Signal()
+    writing_changed = Signal(bool)
+    save_failed = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -22,3 +25,33 @@ class AppState(QObject):
         self.outline: list[Section] = []
         self.outline_approved = False
         self.requirements: list[Requirement] = []
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(800)
+        self._timer.timeout.connect(self.flush)
+
+    def set_board(self, board: Board) -> bool:
+        """Kartı kurar; bu karta ait taslak varsa sürdürür (True)."""
+        self.flush()
+        draft = load_draft(board)
+        self.board = board
+        self.outline, self.outline_approved, self.requirements = draft or (build_outline(board), False, [])
+        self.datasheets = None
+        self.outline_changed.emit()
+        self.requirements_changed.emit()
+        self.inputs_changed.emit()
+        return bool(draft and self.requirements)
+
+    def touch(self) -> None:
+        """Taslak değişti: kısa süre sonra diske yazılır."""
+        self._timer.start()
+
+    def flush(self) -> None:
+        if not self._timer.isActive() and self.sender() is not self._timer:
+            return
+        self._timer.stop()
+        if self.board is not None:
+            try:
+                save_draft(self.board, self.outline, self.outline_approved, self.requirements)
+            except OSError as exc:
+                self.save_failed.emit(f"Taslak kaydedilemedi: {exc}")

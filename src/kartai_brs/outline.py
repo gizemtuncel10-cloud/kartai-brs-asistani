@@ -75,7 +75,10 @@ def build_outline(board: Board | None) -> list[Section]:
             failed = block.get("status") == "failed"
             minor = block.get("kind") in _MINOR_KINDS
             note = "Bu blok analizde başarısız olmuş; içeriği eksik" if failed else str(block.get("function") or "")
-            out.append(Section("3.0", str(block.get("name") or bid), "model", note, [bid], not minor))
+            title = str(block.get("name") or bid)
+            if any(s.title == title for s in out):               # maddeler başlığa adıyla bağlı: ad tekil olmalı
+                title = f"{title} ({bid})"
+            out.append(Section("3.0", title, "model", note, [bid], not minor))
     out += [Section(*row) for row in _AFTER]
     return renumber(out)
 

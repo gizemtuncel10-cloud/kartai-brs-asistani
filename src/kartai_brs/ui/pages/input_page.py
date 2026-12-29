@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
 from ...board import BoardError, load_board, scan_datasheets
 from ...config import LANGUAGES, AppConfig, save_config
 from ...examples import ExampleSheetError, read_examples
-from ...outline import build_outline
 from .. import theme
 from ..state import AppState
 from ..widgets import PageHeader, set_status, status_label
@@ -44,6 +43,7 @@ class InputPage(QWidget):
         super().__init__()
         self.config, self.state = config, state
         self._board_task = self._sheet_task = None
+        state.writing_changed.connect(self._lock)
         lay = QVBoxLayout(self)
         lay.addWidget(PageHeader("Girdi", "Kartın verisi ve BRS'nin yazım örnekleri."))
 
@@ -148,14 +148,8 @@ class InputPage(QWidget):
         text = (f"{board.name}: {len(board.components)} parça, {len(board.blocks)} blok, {len(board.connectors)} konnektör, "
                 f"{len(board.rails)} ray")
         set_status(self.analysis.status, text + (f". Dikkat: {failed} blok analizde başarısız" if failed else ""), not failed)
-        self.state.board = board
-        self.state.outline = build_outline(board)
-        self.state.outline_approved = False
-        self.state.requirements = []
-        self.state.datasheets = None
-        self.state.outline_changed.emit()
-        self.state.requirements_changed.emit()
-        self.state.inputs_changed.emit()
+        if self.state.set_board(board):
+            self.analysis.status.setText(self.analysis.status.text() + ". Bu kartın kayıtlı taslağı açıldı")
         if self.config.datasheet_dir:
             self.load_datasheets(self.config.datasheet_dir)
 
@@ -236,6 +230,12 @@ class InputPage(QWidget):
         for r in range(self.table.rowCount()):
             self.table.item(r, 1).setForeground(theme.qcolor("success"))
             self.table.item(r, 2).setForeground(theme.qcolor("danger"))
+
+    def _lock(self, writing: bool) -> None:
+        """Yazım sürerken girdiler değişmesin."""
+        for row in (self.analysis, self.sheets, self.examples, self.sample):
+            row.button.setEnabled(not writing)
+        self.language.setEnabled(not writing)
 
     def on_theme_changed(self) -> None:
         self._tint()

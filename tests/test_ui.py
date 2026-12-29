@@ -31,7 +31,7 @@ def window(app, tmp_path, board_doc):
     (tmp_path / "ds" / "SYN5400RGYT.json").write_text("{}")
     (tmp_path / "b_analiz.json").write_text(json.dumps(board_doc), encoding="utf-8")
     wb = Workbook()
-    for r in (["Bölüm", "İyi Örnek", "Kötü Örnek"], ["2.2", "shall", "should"]):
+    for r in (["Bölüm", "İyi Örnek", "Kötü Örnek"], ["2.2 Power", "The board shall accept [V_IN].", "should"]):
         wb.active.append(r)
     wb.save(tmp_path / "ornek.xlsx")
     w = MainWindow(AppConfig(analysis_file=str(tmp_path / "b_analiz.json"), datasheet_dir=str(tmp_path / "ds"),
@@ -91,3 +91,62 @@ def test_missing_files_do_not_break_start(app, tmp_path):
     wait(lambda: "açılamadı" in w.input_page.analysis.status.text())
     assert not w.write_page.tables.isEnabled()
     w.close()
+
+
+class FakeClient:
+    def __init__(self, model, key):
+        self.model = model
+
+    def chat(self, messages):
+        from kartai_brs.llm.client import ChatResult
+        system, payload = messages[0]["content"], json.loads(messages[1]["content"])
+        if "decide which" in system:
+            a = {"rules": [{"id": r["id"], "applies": "yes", "reason": "giriş", "targets": [{"subject": "12V", "refs": ["J2.1"]}]}
+                           for r in payload["rules"]]}
+        elif "for the given rules" in system:
+            a = {"requirements": [{"rule": "R2", "text": "The board shall accept 12 V ± TBD on J2.", "basis": ["J2.1"]}]}
+        elif "introductory" in system:
+            a = {"purpose": "P", "scope": "S", "architecture": "A"}
+        else:
+            a = {"requirements": [], "acronyms": []}
+        return ChatResult(json.dumps(a), "stop", 10, 10, "m", 0.0, 100)
+
+
+def test_write_with_model_and_restore_draft(window, monkeypatch):
+    w, wp = window, window.write_page
+    assert not wp.write.isEnabled()
+    w.config.model.api_url, w.config.model.model_name = "https://x", "m"
+    w.outline_page.approve.click()
+    assert wp.write.isEnabled()
+    wp.client_factory = FakeClient
+    wp.write.click()
+    assert not w.outline_page.isEnabled() and not w.input_page.analysis.button.isEnabled()
+    wait(lambda: not wp.running)
+    assert w.outline_page.isEnabled() and "1 yazıldı" in wp.status.text() and wp.rules.item(0, 2).text() == "Yazıldı"
+    q = next(q for q in w.state.requirements if q.rule)
+    assert q.section == "Power Interface Requirements" and "TBD" in q.flag
+    row = w.state.requirements.index(q)
+    w.review_page.table.selectRow(row)
+    assert "Excel 2. satır" in w.review_page.why.text()
+    w.review_page.accept.click()
+    w.close()
+
+    again = MainWindow(w.config)
+    wait(lambda: again.state.requirements)
+    assert again.state.outline_approved and again.state.requirements[row].status == APPROVED
+    again.close()
+
+
+def test_write_error_is_shown(window):
+    from kartai_brs.llm.client import LLMError
+
+    class Broken(FakeClient):
+        def chat(self, messages):
+            raise LLMError("Yetki hatası (401)", status=401)
+    w, wp = window, window.write_page
+    w.config.model.api_url, w.config.model.model_name = "https://x", "m"
+    w.outline_page.approve.click()
+    wp.client_factory = Broken
+    wp.write.click()
+    wait(lambda: not wp.running)
+    assert "Yetki hatası" in wp.status.text() and wp.write.isEnabled() and not w.state.requirements

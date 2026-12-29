@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from ...outline import SOURCES, Section, merge_sections, move_section, renumber
+from ...outline import SOURCES, Section, build_outline, merge_sections, move_section, renumber
 from .. import theme
 from ..state import AppState
 from ..widgets import PageHeader, set_status, status_label
@@ -39,13 +39,16 @@ class OutlinePage(QWidget):
         self.down = QPushButton("↓ Aşağı")
         self.merge = QPushButton("Seçilenleri birleştir")
         self.add = QPushButton("Başlık ekle…")
+        self.reset = QPushButton("Öneriye dön")
+        self.reset.setToolTip("Başlıkları kartın bloklarından yeniden önerir")
+        self.reset.clicked.connect(lambda: self.reset_outline())
         self.approve = theme.mark(QPushButton("Başlıkları onayla"))
         self.up.clicked.connect(lambda: self._move(-1))
         self.down.clicked.connect(lambda: self._move(1))
         self.merge.clicked.connect(lambda: self._merge())
         self.add.clicked.connect(lambda: self._add())
         self.approve.clicked.connect(lambda: self._approve())
-        for b in (self.up, self.down, self.merge, self.add):
+        for b in (self.up, self.down, self.merge, self.add, self.reset):
             row.addWidget(b)
         row.addStretch(1)
         row.addWidget(self.approve)
@@ -53,6 +56,7 @@ class OutlinePage(QWidget):
         self.status = status_label()
         lay.addWidget(self.status)
         state.outline_changed.connect(self.refresh)
+        state.writing_changed.connect(lambda w: self.setEnabled(not w))
         self.refresh()
 
     def refresh(self) -> None:
@@ -102,12 +106,14 @@ class OutlinePage(QWidget):
         self.down.setEnabled(len(picked) == 1)
         self.merge.setEnabled(len(picked) >= 2)
         self.add.setEnabled(bool(self.state.outline))
+        self.reset.setEnabled(bool(self.state.outline))
         self.approve.setEnabled(bool(self.state.outline) and not self.state.outline_approved)
 
     def _changed(self) -> None:
         """Her düzenleme onayı düşürür."""
         self.state.outline_approved = False
         self.state.outline_changed.emit()
+        self.state.touch()
 
     def _item_changed(self, item) -> None:
         if self._filling:
@@ -117,7 +123,18 @@ class OutlinePage(QWidget):
             s.include = item.checkState() == Qt.Checked
             renumber(self.state.outline)
         elif item.column() == 1:
-            s.title = item.text().strip() or s.title
+            new = item.text().strip() or s.title
+            if any(o is not s and o.title == new for o in self.state.outline):
+                set_status(self.status, f"'{new}' adında başka bir başlık var.", False)
+                self._filling = True
+                item.setText(s.title)
+                self._filling = False
+                return
+            for q in self.state.requirements:                 # yazılmış maddeler başlığıyla birlikte taşınır
+                if q.section == s.title:
+                    q.section = new
+            s.title = new
+            self.state.requirements_changed.emit()
         self._changed()
 
     def _move(self, step: int) -> None:
@@ -130,7 +147,12 @@ class OutlinePage(QWidget):
     def _merge(self) -> None:
         picked = self._functional_selected()
         if len(picked) >= 2:
+            titles = [self.state.outline[r].title for r in picked]
+            for q in self.state.requirements:
+                if q.section in titles:
+                    q.section = titles[0]
             self.state.outline = merge_sections(self.state.outline, picked)
+            self.state.requirements_changed.emit()
             self._changed()
             self.table.selectRow(picked[0])
 
@@ -140,14 +162,22 @@ class OutlinePage(QWidget):
             self.add_section(title.strip())
 
     def add_section(self, title: str) -> None:
+        if any(s.title == title for s in self.state.outline):
+            set_status(self.status, f"'{title}' adında başka bir başlık var.", False)
+            return
         at = next(i for i, s in enumerate(self.state.outline) if s.number == "4")
         self.state.outline.insert(at, Section("3.0", title, "manual", "Kullanıcı ekledi"))
         renumber(self.state.outline)
         self._changed()
 
+    def reset_outline(self) -> None:
+        self.state.outline = build_outline(self.state.board)
+        self._changed()
+
     def _approve(self) -> None:
         self.state.outline_approved = True
         self.state.outline_changed.emit()
+        self.state.touch()
 
     def on_theme_changed(self) -> None:
         self.refresh()

@@ -36,7 +36,7 @@ class ReviewPage(QWidget):
         lay.addLayout(top)
 
         split = QSplitter(Qt.Vertical)
-        self.table = self._grid(["Bölüm", "Madde", "Dayanak", "Kontrol", "Durum"], (235, 420, 110, 170))
+        self.table = self._grid(["Bölüm", "Madde", "Kural", "Dayanak", "Kontrol", "Durum"], (190, 420, 55, 150, 190))
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.itemSelectionChanged.connect(self._select)
@@ -51,9 +51,12 @@ class ReviewPage(QWidget):
         self.values = self._grid([], ())
         self.values.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.values.itemChanged.connect(self._value_edited)
+        self.why = status_label()
         dl.addWidget(self.text)
+        dl.addWidget(self.why)
         dl.addWidget(self.caption)
-        dl.addWidget(self.values, 1)
+        dl.addWidget(self.values, 100)
+        dl.addStretch(1)
         split.addWidget(detail)
         split.setSizes([330, 300])
         lay.addWidget(split, 1)
@@ -96,12 +99,12 @@ class ReviewPage(QWidget):
     def _fill_row(self, r: int) -> None:
         q = self.state.requirements[r]
         status = STATUS_LABELS[q.status] + (" (düzeltildi)" if q.edited else "")
-        for c, value in enumerate((q.section, q.text, q.basis, q.flag, status)):
+        for c, value in enumerate((q.section, q.text, q.rule, q.basis, q.flag, status)):
             item = QTableWidgetItem(value)
             item.setToolTip(value)
-            if c == 3 and value:
+            if c == 4 and value:
                 item.setForeground(theme.qcolor("warning"))
-            elif c == 4 and q.status in _COLORS:
+            elif c == 5 and q.status in _COLORS:
                 item.setForeground(theme.qcolor(_COLORS[q.status]))
             self.table.setItem(r, c, item)
 
@@ -123,6 +126,10 @@ class ReviewPage(QWidget):
         self._loading = True
         self.text.setPlainText(q.text if q else "")
         self.caption.setText(q.caption if q else "")
+        self.caption.setVisible(bool(q and q.caption))
+        self.values.setVisible(bool(q and q.table))
+        self.why.setText("\n".join(x for x in (f"Dayanak: {q.basis}" if q.basis else "", f"Kontrol: {q.flag}" if q.flag else "",
+                                               f"Kural: Excel {q.rule[1:]}. satır" if q.rule else "") if x) if q else "")
         table = q.table if q else []
         self.values.setRowCount(max(len(table) - 1, 0))
         self.values.setColumnCount(len(table[0]) if table else 0)
@@ -143,6 +150,7 @@ class ReviewPage(QWidget):
         q.edited, q.status = True, PENDING
         self._fill_row(self._current)
         self._apply_filter()
+        self.state.touch()
 
     def _edited(self) -> None:
         if not self._loading and self._current >= 0:
@@ -159,6 +167,7 @@ class ReviewPage(QWidget):
             self.state.requirements[r].status = status
             self._fill_row(r)
         self._apply_filter()
+        self.state.touch()
 
     def on_theme_changed(self) -> None:
         for r in range(len(self.state.requirements)):

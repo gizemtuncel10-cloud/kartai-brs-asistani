@@ -21,10 +21,27 @@ KARTAI'den ayrı bir uygulama (kullanıcı kararı, 2026-12-29).
 Excel sütunları: ReqID, metin, ExportType, Feature, Source, Safety, HwSwCommon, VerMethodLevel, AccTestCriteria,
 Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 
+## Modelle yazım (kullanıcı kararları, 2026-12-29) (`writer.py`, `prompts.py`, `facts.py`)
+- Excel'deki her satır bir kuraldır. Önce kartta karşılığı var mı diye sorulur (8'erli gruplar, kartın özeti, raylar, konnektöre
+  çıkan hatlar, hesaplar); model dayanak gösterir, kod dayanağın gerçek olduğunu denetler. Karşılığı yoksa madde yazılmaz ve
+  nedeni Yazım ekranındaki "Kurallar" tablosunda görünür. Bölümü "Genel" ya da boş satır kural değil, genel yazım talimatıdır.
+- Yer: Excel'deki bölüm bir BRS başlığıysa orası; konnektörden giren güç 2.2; kalanı devrenin bloğunun bulunduğu 3.x başlığı.
+- Dış konnektöre çıkan rayda gerilim + tolerans + akım, çıkmayanda gerilim + tolerans yazılır. Konnektöre ulaşma kodla bulunur
+  (ferrit, bobin, sigorta, 0 Ω ve en fazla 1 kΩ seri dirençten geçilir).
+- Süreler ve verisi olmayan değerler TBD yazılır, "TBD değeri tamamlayın" işaretiyle gelir.
+- Hesap kodda: gerilim bölücüden koruma/etkinleştirme seviyesi, akım algılama direncinden akım sınırı ("hesaplandı, onaylayın").
+- Denetim: birimli her sayı verilen kart verisinde olmalı; örnekten kopyalanan değer, kalan yer tutucu, belirsiz ifade, kartta
+  olmayan parça düzeltme turuna gider (en fazla 3), düzelmezse maddede "Düzeltin: …" işareti kalır, metin değiştirilmez.
+- Kuralı olmayan fonksiyonel başlıklar kart verisinden genel kalıpla yazılır ve işaretlenir. 1.1, 1.2, 3.1 metinleri ve 1.4
+  kısaltmaları da modelle yazılır. 1.3, 4, 5, 7, 8 bölümleri örnek BRS okununca gelecek.
+- Dayanıklılık: istek girdi bütçesine göre kısalır ya da parça gruplarına bölünür; kesilen cevap sürdürülür, tekrar kırpılır;
+  düşünmede sınırı dolduran iş ikiye bölünür; başarısız iş 20 ve 60 sn sonra yeniden denenir; 401/403/404 hemen durdurur.
+- Biten her model cevabı ve taslak (başlık, madde, onay) ayar klasöründe `calisma/<kart özeti>/` altında saklanır.
+
 ## Açık sorular
 - Madde sayısı şablondaki boş satırlara uydurulsun mu? (öneri: hayır)
 - Kartta karşılığı olmayan metinler (çevre, emniyet) örnekten işaretli mi gelsin? (öneri: evet, sayılar TBD)
 
 ## Durum
-- Hazır: ayarlar ve bağlantı testi, girdi okuma, başlık düzenleme/onay, konnektör listesi ve pin tabloları, inceleme ekranı.
-- Sırada: modelle madde yazımı ve kural denetimi, güç hesapları, Excel ve Word çıktısı.
+- Hazır: ayarlar, girdi, başlıklar, kart tabloları, modelle yazım, inceleme, taslağın saklanması.
+- Sırada: Excel ve Word çıktısı, örnek BRS'nin okunması.

@@ -20,6 +20,7 @@ class Requirement:
     table: list[list[str]] = field(default_factory=list)
     status: str = PENDING
     edited: bool = False
+    rule: str = ""                   # dayandığı Excel satırı ("R12"); boşsa kod ya da genel kalıp
 
 
 _T = {
@@ -29,6 +30,10 @@ _T = {
     "pinout": ("The {ref} connector shall have the pin assignment given in the table \"{cap}\".",
                "{ref} konnektörünün pin atamaları \"{cap}\" tablosundaki gibi olmalıdır."),
     "pin_cap": ("{ref} Connector Pinout", "{ref} Konnektörü Pin Tablosu"),
+    "points": ("The board shall provide the test points listed in the table \"{cap}\".",
+               "Kart, \"{cap}\" tablosunda listelenen test noktalarını içermelidir."),
+    "tp_cap": ("{board} Test Points", "{board} Test Noktaları"),
+    "h_tp": (["Test Point", "Signal", "Expected DC Voltage"], ["Test Noktası", "Sinyal", "Beklenen DC Gerilim"]),
     "nc": ("Not connected", "Bağlı değil"),
     "h_list": (["Connector", "Part Number", "Description", "Pin Count"],
                ["Konnektör", "Parça Numarası", "Tanım", "Pin Sayısı"]),
@@ -44,11 +49,9 @@ def _t(key: str, lang: str):
 def interface_requirements(board: Board, lang: str = "en") -> list[Requirement]:
     """Konnektör listesi ve pinout tabloları. Bağlantılar analiz dosyasından aynen alınır."""
     connectors = board.connectors
-    if not connectors:
-        return []
     rails = {r.get("net"): r for r in board.rails}
     cap = _t("list_cap", lang).format(board=board.name)
-    out = [Requirement(
+    out = [] if not connectors else [Requirement(
         "Mechanical Interface Requirements", _t("connectors", lang).format(cap=cap), basis="Netlist", caption=cap,
         table=[_t("h_list", lang)] + [[str(c.get("refdes")), str(c.get("mpn") or "TBD"),
                                       str(c.get("description") or c.get("type") or "TBD"),
@@ -69,4 +72,13 @@ def interface_requirements(board: Board, lang: str = "en") -> list[Requirement]:
             "Electrical Interface Requirements", _t("pinout", lang).format(ref=ref, cap=cap),
             basis=f"Netlist: {ref}", caption=cap, table=[_t("h_pin", lang)] + rows,
             flag=f"{auto} pinin sinyal adı otomatik net adı, anlamlı ad yazın" if auto else ""))
+    points = (board.doc.get("test_knowledge") or {}).get("test_points") or []
+    points = sorted((p for p in points if isinstance(p, dict) and p.get("refdes") and p.get("net")), key=lambda p: natural(p["refdes"]))
+    if points:
+        cap = _t("tp_cap", lang).format(board=board.name)
+        out.append(Requirement(
+            "TESTABILITY REQUIREMENTS", _t("points", lang).format(cap=cap), basis="Netlist", caption=cap,
+            table=[_t("h_tp", lang)] + [[str(p["refdes"]), str(p["net"]).lstrip("/"),
+                                         f"{p['expected_voltage']:g} V" if isinstance(p.get("expected_voltage"), (int, float))
+                                         else "-"] for p in points]))
     return out
