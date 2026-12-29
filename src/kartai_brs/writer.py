@@ -37,7 +37,7 @@ POWER_SECTION = "2.2"
 GENERAL_FLAG = "Bu konu için Excel'de kural yok; genel kalıpla yazıldı"
 _VAGUE = re.compile(r"\b(should|adequate(?:ly)?|sufficient(?:ly)?|appropriate(?:ly)?|approximately|user[- ]friendly)\b", re.I)
 _MUST_TR = re.compile(r"m[ae]l[ıi](?:d[ıi]r|lar|ler)?\b", re.I)
-_PLACEHOLDER = re.compile(r"\[(?!TBD\])[^\]]{2,}\]")
+_PLACEHOLDER = re.compile(r"\[(?!TBD\])(?:[^\]]{2,}|[A-Za-z])\]")
 
 
 @dataclass
@@ -47,7 +47,7 @@ class Rule:
 
     def payload(self) -> dict:
         e = self.example
-        return {k: v for k, v in (("id", self.id), ("topic", e.section), ("good_example", e.good), ("bad_example", e.bad),
+        return {k: v for k, v in (("id", self.id), ("interface", e.interface), ("topic", e.section), ("good_example", e.good), ("bad_example", e.bad),
                                   ("extra_info", e.info), ("guidance", e.guidance)) if v}
 
 

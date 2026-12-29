@@ -211,3 +211,9 @@ def test_cut_answer_is_continued_and_loop_trimmed():
     assert ask_json(client, [], lambda o: [])[0] == json.loads(full)
     unit = "".join(f'{{"n": {i}}},' for i in range(60))
     assert trim_repetition(unit * 6) == unit and trim_repetition(unit) is None
+
+
+def test_single_letter_and_state_placeholders_are_caught(tmp_path, power_doc):
+    w = Writer(Board(tmp_path / "b.json", power_doc), None, None, [], None)
+    found = w.problems("The board shall disable 5V0 within [t] ms after CAN_IO is [active:high], bus D[0], [TBD].", set())
+    assert [p for p in found if "placeholder" in p] == ["placeholder left: [t]", "placeholder left: [active:high]"]

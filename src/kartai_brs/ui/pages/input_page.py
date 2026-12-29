@@ -51,7 +51,7 @@ class InputPage(QWidget):
         inner = QVBoxLayout(box)
         self.analysis = _PathRow("Şematik analiz JSON'u", "KARTAI çıktısı: …_analiz.json", self._pick_analysis)
         self.sheets = _PathRow("Datasheet klasörü", "Datasheet JSON'larının klasörü", self._pick_sheets)
-        self.examples = _PathRow("İyi / kötü örnekler (Excel)", "Sütunlar: Bölüm, İyi Örnek, Kötü Örnek, Ek Bilgi, BRS Generation", self._pick_examples)
+        self.examples = _PathRow("İyi / kötü örnekler (Excel)", "Sütunlar: Arayüz, Bölüm, İyi Örnek, Kötü Örnek, Ek Bilgi, BRS Generation", self._pick_examples)
         self.sample = _PathRow("Dolu örnek BRS (isteğe bağlı)", "Başka bir kartın doldurulmuş BRS'si", self._pick_sample)
         for r in (self.analysis, self.sheets, self.examples, self.sample):
             inner.addLayout(r)
@@ -74,17 +74,17 @@ class InputPage(QWidget):
 
         preview = QGroupBox("Örnek listesi")
         pl = QVBoxLayout(preview)
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Bölüm", "İyi örnek", "Kötü örnek", "Ek bilgi", "BRS Generation"])
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["Arayüz", "Bölüm", "İyi örnek", "Kötü örnek", "Ek bilgi", "BRS Generation"])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         self.table.setWordWrap(True)
         h = self.table.horizontalHeader()
-        h.setSectionResizeMode(0, QHeaderView.Interactive)
-        for c in range(1, 5):
+        for c in range(2, 6):
             h.setSectionResizeMode(c, QHeaderView.Stretch)
-        self.table.setColumnWidth(0, 150)
+        self.table.setColumnWidth(0, 90)
+        self.table.setColumnWidth(1, 150)
         pl.addWidget(self.table)
         lay.addWidget(preview, 1)
 
@@ -210,7 +210,7 @@ class InputPage(QWidget):
         set_status(self.examples.status, " ".join([text, *sheet.warnings]), None if sheet.warnings else True)
         self.table.setRowCount(len(sheet.examples))
         for r, e in enumerate(sheet.examples):
-            for c, value in enumerate((e.section or "Genel", e.good, e.bad, e.info, e.guidance)):
+            for c, value in enumerate((e.interface, e.section or "Genel", e.good, e.bad, e.info, e.guidance)):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
                 self.table.setItem(r, c, item)
@@ -232,8 +232,8 @@ class InputPage(QWidget):
 
     def _tint(self) -> None:
         for r in range(self.table.rowCount()):
-            self.table.item(r, 1).setForeground(theme.qcolor("success"))
-            self.table.item(r, 2).setForeground(theme.qcolor("danger"))
+            self.table.item(r, 2).setForeground(theme.qcolor("success"))
+            self.table.item(r, 3).setForeground(theme.qcolor("danger"))
 
     def _lock(self, writing: bool) -> None:
         """Yazım sürerken girdiler değişmesin."""

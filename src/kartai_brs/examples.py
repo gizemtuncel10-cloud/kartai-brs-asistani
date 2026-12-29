@@ -1,4 +1,4 @@
-"""İyi / kötü madde örnekleri (Excel: Bölüm, İyi Örnek, Kötü Örnek, Ek Bilgi, BRS Generation).
+"""İyi / kötü madde örnekleri (Excel: Arayüz, Bölüm, İyi Örnek, Kötü Örnek, Ek Bilgi, BRS Generation).
 
 Sütunlar başlık adıyla tanınır (sıra, büyük/küçük harf ve Türkçe harf farkı önemsiz). Birleştirilmiş Bölüm hücresi
 aşağı doğru sürer. "BRS Generation" o maddeyi yazarken uyulacak talimattır; örneği olmayan, yalnız talimat ya da ek
@@ -24,6 +24,11 @@ class Example:
     row: int
     info: str = ""                   # Ek bilgi
     guidance: str = ""               # BRS Generation: maddeyi yazarken dikkat edilecekler
+    interface: str = ""              # Arayüz: Power, Ethernet…
+
+    @property
+    def topic(self) -> str:
+        return " / ".join(dict.fromkeys(x for x in (self.interface, self.section) if x))
 
 
 @dataclass
@@ -52,6 +57,8 @@ def _field(header) -> str | None:
         return "guidance"
     if "bilgi" in words or words & {"info", "information", "aciklama", "not", "notlar"}:
         return "info"
+    if words & {"arayuz", "arabirim", "interface"}:
+        return "interface"
     if words & {"bolum", "section", "baslik"}:
         return "section"
     return None
@@ -93,7 +100,7 @@ def _rows(ws) -> list[list]:
 
 
 def _collect(rows, cols, first_row) -> ExampleSheet:
-    out, section = ExampleSheet(), ""
+    out, section, interface = ExampleSheet(), "", ""
     inherited: list[int] = []
     same: list[int] = []
     if "bad" not in cols:
@@ -106,7 +113,10 @@ def _collect(rows, cols, first_row) -> ExampleSheet:
             v = row[c] if c is not None and c < len(row) else None
             text = str(v).strip() if v is not None else ""
             return "" if text in _EMPTY else text
-        own = cell("section")
+        own, own_interface = cell("section"), cell("interface")
+        if own_interface and own_interface != interface and not own:
+            section = own = own_interface                # başka arayüzün bölümü sürmesin
+        interface = own_interface or ("" if own and own != section else interface)
         section = own or section
         good, bad = cell("good"), cell("bad")
         info, guidance = cell("info"), cell("guidance")
@@ -118,7 +128,7 @@ def _collect(rows, cols, first_row) -> ExampleSheet:
             inherited.append(n)
         if good and " ".join(good.split()).casefold() == " ".join(bad.split()).casefold():
             same.append(n)
-        out.examples.append(Example(section, good, bad, n, info, guidance))
+        out.examples.append(Example(section, good, bad, n, info, guidance, interface))
     if not out.examples:
         raise ExampleSheetError("Başlık bulundu ama altında örnek yok.")
     if inherited:

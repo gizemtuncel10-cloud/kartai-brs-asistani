@@ -193,7 +193,7 @@ class WritePage(QWidget):
         self.rules.setRowCount(len(self._results))
         for i, x in enumerate(self._results):
             name, color = RESULTS[x.status]
-            for c, value in enumerate((x.rule.id[1:], x.rule.example.section, name, ", ".join(x.sections), x.reason)):
+            for c, value in enumerate((x.rule.id[1:], x.rule.example.topic, name, ", ".join(x.sections), x.reason)):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value if c == 4 else x.rule.example.good if c < 2 else value)
                 if c == 2:

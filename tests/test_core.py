@@ -145,3 +145,14 @@ def test_examples_dash_is_empty_and_identical_pair_is_reported(tmp_path):
                                                  ["A", "-", "bad", "kural"], ["A", "Good  one", "good one", "–"]]))
     assert [(e.good, e.bad, e.guidance) for e in s.examples] == [("", "bad", "kural"), ("Good  one", "good one", "")]
     assert s.warnings == ["İyi ve kötü örneği aynı olan satırlar: 3."]
+
+
+def test_examples_interface_column(tmp_path):
+    s = read_examples(book(tmp_path / "a.xlsx", [
+        ["Arayüz", "Bölüm", "Kötü Örnek", "İyi Örnek", "Ek Bilgi", "BRS Generation"],
+        ["Power", "Power Generation", "bad 1", "good 1", None, "* kural"], ["Power", None, "bad 2", "good 2"],
+        ["Ethernet", None, "bad 3", "good 3"], [None, "Genel", None, "good 4"]]))
+    assert [(e.interface, e.section, e.good, e.bad, e.guidance) for e in s.examples] == [
+        ("Power", "Power Generation", "good 1", "bad 1", "* kural"), ("Power", "Power Generation", "good 2", "bad 2", ""),
+        ("Ethernet", "Ethernet", "good 3", "bad 3", ""), ("", "Genel", "good 4", "", "")]
+    assert [e.topic for e in s.examples] == ["Power / Power Generation", "Power / Power Generation", "Ethernet", "Genel"]

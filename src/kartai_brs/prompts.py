@@ -8,8 +8,8 @@ ROLE = ("You are a senior electronics systems engineer writing the Board Require
 
 MATCH = ROLE + """
 
-TASK: decide which writing rules apply to this board. Each rule has a topic, a good example, sometimes a bad example,
-and guidance (often in Turkish) stating WHEN the requirement must be written. Follow the guidance literally: when it
+TASK: decide which writing rules apply to this board. Each rule has a topic, a good example, sometimes a bad example and
+the interface family it belongs to ("interface", e.g. Power: the rule is only about circuits of that family), and guidance (often in Turkish) stating WHEN the requirement must be written. Follow the guidance literally: when it
 says the requirement must not be written unless a circuit or connector access exists, check the data for it.
 - "applies": "yes" only when the data shows the circuit or signal the rule is about. Part numbers and names in the rule
   (e.g. LTC4364, KN1) are examples: a different part with the same function counts, a merely similar name does not.
