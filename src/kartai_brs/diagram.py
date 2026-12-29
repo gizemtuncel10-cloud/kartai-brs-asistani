@@ -1,7 +1,7 @@
 """Kartın blok şeması: konnektörler, onaylanan fonksiyonel bloklar ve aralarındaki arayüzler.
 
-Bağlantılar netlistten kodla çıkarılır, model çizmez. Sinyal çizgilerinin yönü verilmez (analizde kesin yön yok);
-konnektörden giren ve konnektöre çıkan besleme okla gösterilir. Yalnız kart içinde kalan raylar çizilmez.
+Bağlantılar netlistten kodla çıkarılır, model çizmez. Kart özeti (blokların adı, işlevi, sinyal akışı) yalnız var olan
+bağlantıya yön ve ad verir; netlistte karşılığı olmayan bağlantı çizilmez. Kart içinde kalan raylar gösterilmez.
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from .board import Board, natural
 from .facts import SERIES_MAX_OHM, BoardFacts
 from .outline import Section
+from .text import fold
 
 # Net adında ayrı bir sözcük olarak geçerse arayüzün adı sayılır.
 _INTERFACES = {"CAN": "CAN", "CANH": "CAN", "CANL": "CAN", "CANFD": "CAN", "SPI": "SPI", "QSPI": "QSPI", "MOSI": "SPI",
@@ -21,6 +22,14 @@ _INTERFACES = {"CAN": "CAN", "CANH": "CAN", "CANL": "CAN", "CANFD": "CAN", "SPI"
                "PCIE": "PCIe", "JTAG": "JTAG", "TCK": "JTAG", "TMS": "JTAG", "TDI": "JTAG", "TDO": "JTAG", "SWD": "SWD",
                "SWDIO": "SWD", "SWCLK": "SWD", "LVDS": "LVDS", "HDMI": "HDMI", "SATA": "SATA", "MIL1553": "MIL-STD-1553",
                "ARINC429": "ARINC 429", "DDR3": "DDR3", "DDR4": "DDR4", "EMMC": "eMMC"}
+_INTERFACES |= {"MDI": "Ethernet", "TRD": "Ethernet", "GBE": "Ethernet", "GIGE": "Ethernet", "LAN": "Ethernet", "MDC": "MDIO",
+                "MII": "MII", "GMII": "GMII", "SSTX": "USB", "SSRX": "USB", "ULPI": "ULPI", "DISPLAYPORT": "DisplayPort"}
+# Bitişik yazılan adlar: USBDP, ETH0TXP, PCIE1TX…
+_PREFIX = re.compile(r"(USB|ETHERNET|ETH(?=\d|TX|RX|MDI)|RGMII|SGMII|RMII|GMII|PCIE|SATA|HDMI|LVDS|MDI(?=\d|P|N))")
+# Kondansatör ya da trafo üzerinden bağlanan hızlı arayüzler
+_COUPLED = {"Ethernet", "USB", "SGMII", "PCIe", "SATA", "LVDS", "HDMI", "DisplayPort"}
+_MAGNETIC = ("transform", "trafo", "magnetic", "manyetik", "choke", "common mode", "ortak mod", "balun")
+_ALWAYS_KINDS = {"interface"}        # Başlıklar'da işaretli olmasa da bağlantısı varsa çizilen blok türü
 MAX_LABEL = 26
 
 
@@ -40,6 +49,8 @@ class Edge:
     label: str
     power: bool = False              # güç: a'dan b'ye ok
     nets: list[str] = field(default_factory=list)
+    to_b: bool = False               # akış metnine göre yön; ikisi de False: yön bilinmiyor
+    to_a: bool = False
 
 
 @dataclass
@@ -55,14 +66,17 @@ def interface_name(net: str) -> str:
         for t in (token, re.sub(r"\d+$", "", token)):
             if t in _INTERFACES:
                 return _INTERFACES[t]
+        m = _PREFIX.match(token)
+        if m:
+            return _INTERFACES[m.group(1)]
     return ""
 
 
-def _label(nets: list[str], lang: str) -> str:
+def _label(nets: list[str], lang: str, known: dict[str, str]) -> str:
     named: dict[str, int] = defaultdict(int)
     rest = []
     for net in sorted(set(nets), key=natural):
-        name = interface_name(net)
+        name = known.get(net) or interface_name(net)
         if name:
             named[name] += 1
         else:
@@ -73,8 +87,36 @@ def _label(nets: list[str], lang: str) -> str:
     return text if len(text) <= MAX_LABEL else text[:MAX_LABEL - 1] + "…"
 
 
-def _groups(f: BoardFacts) -> list[set[str]]:
-    """Sinyal netleri; aralarında yalnız kısa devre sayılan parça ya da küçük seri direnç olanlar birlikte."""
+def _is_magnetic(c: dict) -> bool:
+    text = fold(f"{c.get('type') or ''} {c.get('description') or ''}")
+    return len(c.get("pins") or []) >= 4 and any(w in text for w in _MAGNETIC)
+
+
+def _is_capacitor(ref: str, c: dict) -> bool:
+    return bool(re.match(r"C\d", ref)) or "capacit" in fold(str(c.get("type") or "")) or "kondansator" in fold(str(c.get("type") or ""))
+
+
+def _pin_interfaces(f: BoardFacts) -> dict[str, str]:
+    """Adı bir şey söylemeyen netler: entegre pininin datasheet adı (MDI0_P, USB_DP) ya da USB konnektörü."""
+    out: dict[str, str] = {}
+    for c in f.parts.values():
+        usb = c.get("category") == "connector" and re.search(r"\busb", fold(f"{c.get('type') or ''} {c.get('description') or ''}"))
+        for p in c.get("pins") or []:
+            net, name = str(p.get("net") or ""), str(p.get("datasheet_name") or "")
+            if not net or net in f.rails or interface_name(net):
+                continue
+            # "PA11/USB_DM" gibi çok işlevli pinin hangi işlevde olduğu bilinmez.
+            found = interface_name(name) if c.get("category") == "ic" and "/" not in name else ""
+            if found in _COUPLED:
+                out[net] = found
+            elif usb:
+                out.setdefault(net, "USB")
+    return out
+
+
+def _groups(f: BoardFacts, known: dict[str, str], bridges: set[str]) -> list[set[str]]:
+    """Birbirine bağlı sayılan sinyal netleri. Kısa devre sayılan parçadan ve küçük seri dirençten her zaman; kuplaj
+    kondansatörü ve trafodan (``bridges``) yalnız hızlı arayüz hatlarında geçilir."""
     parent = {n: n for n in f.nets if n not in f.rails}
 
     def root(n):
@@ -82,12 +124,22 @@ def _groups(f: BoardFacts) -> list[set[str]]:
             parent[n] = parent[parent[n]]
             n = parent[n]
         return n
+
+    def coupled(nets) -> bool:
+        return any((known.get(n) or interface_name(n)) in _COUPLED for n in nets)
     for ref, c in f.parts.items():
-        nets = list({str(p["net"]) for p in c.get("pins") or [] if p.get("net")})
-        if not c.get("populated", True) or len(c.get("pins") or []) != 2 or len(nets) != 2 or any(n not in parent for n in nets):
+        nets = sorted({str(p["net"]) for p in c.get("pins") or [] if p.get("net")} & parent.keys())
+        if not c.get("populated", True):
+            continue
+        if ref in bridges:
+            if coupled(nets):
+                for n in nets[1:]:
+                    parent[root(n)] = root(nets[0])
+            continue
+        if len(c.get("pins") or []) != 2 or len(nets) != 2:
             continue
         r = f.ohm(ref)
-        if f.is_short(ref) or r is not None and 0 < r <= SERIES_MAX_OHM:
+        if f.is_short(ref) or r is not None and 0 < r <= SERIES_MAX_OHM or _is_capacitor(ref, c) and coupled(nets):
             parent[root(nets[0])] = root(nets[1])
     out = defaultdict(set)
     for n in parent:
@@ -95,9 +147,44 @@ def _groups(f: BoardFacts) -> list[set[str]]:
     return list(out.values())
 
 
+def _texts(value) -> list[str]:
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return [t for v in value for t in _texts(v)]
+    return [value] if isinstance(value, str) else []
+
+
+def _flows(board: Board, node_of: dict[str, str]) -> set[tuple[str, str]]:
+    """Blokların sinyal akışı metnindeki "J1 → R5 → U3" zincirlerinden (kutu, kutu) yönleri."""
+    out = set()
+    for block in board.blocks:
+        for text in _texts(block.get("signal_flow")):
+            for line in re.split(r"[\n;]|\.\s", text):
+                before: set[str] = set()
+                for i, step in enumerate(re.split(r"→|⇒|-+>|=+>", line)):
+                    here = {node_of[w] for w in re.findall(r"[A-Za-z]+[A-Za-z_]*\d+[A-Za-z]?", step) if w in node_of}
+                    if i and here:
+                        out |= {(a, b) for a in before for b in here if a != b}
+                    before = here or before
+    return out
+
+
+def _block_interface(block: dict) -> str:
+    """Bloğun adı (yoksa işlevi) tek bir arayüzü anıyorsa o."""
+    for key in ("name", "function"):
+        text = str(block.get(key) or "").replace("RS-", "RS").replace("MIL-STD-", "MIL")
+        found = {n for w in re.findall(r"[A-Za-z0-9]+", text) if (w[:1].isupper()) and (n := interface_name(w))}
+        if found:
+            return found.pop() if len(found) == 1 else ""
+    return ""
+
+
 def build_diagram(board: Board, outline: list[Section], lang: str = "en") -> Diagram:
     f = BoardFacts(board)
-    sections = {b: s for s in outline if s.functional and s.include for b in s.block_ids}
+    kinds = {str(b.get("block_id")): b.get("kind") for b in board.blocks}
+    sections = {b: s for s in outline if s.functional and (s.include or any(kinds.get(x) in _ALWAYS_KINDS for x in s.block_ids))
+                for b in s.block_ids}
     home: dict[str, str] = {}                                    # parça -> şemadaki kutu
     for block in board.blocks:
         s = sections.get(str(block.get("block_id")))
@@ -110,7 +197,14 @@ def build_diagram(board: Board, outline: list[Section], lang: str = "en") -> Dia
             home.setdefault(ref, s.title)
     active = {r for r, c in f.parts.items() if c.get("category") in ("ic", "discrete") and c.get("populated", True)
               and not f.is_short(r)}
+    # Bloğunda başka etkin parça varsa trafo uç değil geçiştir; yoksa bloğun kendisi odur.
+    magnetics = {r for r in active if _is_magnetic(f.parts[r])}
+    working = {home.get(r) for r in active - magnetics}
+    bridges = {r for r, c in f.parts.items() if c.get("populated", True) and c.get("category") != "connector" and _is_magnetic(c)
+               and (r not in active or home.get(r) is None or home[r] in working)}
+    active -= bridges
     connectors = {str(c["refdes"]): c for c in board.connectors}
+    known = _pin_interfaces(f)
 
     nodes = {}
     for ref, c in connectors.items():
@@ -118,16 +212,16 @@ def build_diagram(board: Board, outline: list[Section], lang: str = "en") -> Dia
     for s in {id(x): x for x in sections.values()}.values():
         ics = [f"{r} {f.parts[r].get('mpn') or ''}".strip() for r in sorted(f.parts, key=natural)
                if home.get(r) == s.title and f.parts[r].get("category") == "ic" and r in active]
-        nodes[s.title] = Node(s.title, f"{s.number} {s.title}", ", ".join(ics[:2]) + (f" +{len(ics) - 2}" if len(ics) > 2 else ""))
+        nodes[s.title] = Node(s.title, f"{s.number} {s.title}" if s.include else s.title, ", ".join(ics[:2]) + (f" +{len(ics) - 2}" if len(ics) > 2 else ""))
 
     links: dict[tuple[str, str], list[str]] = defaultdict(list)
-    for group in _groups(f):
+    for group in _groups(f, known, bridges):
         pins = [(ref, net) for net in group for ref, _p in f.net_pins.get(net, [])]
         ends = {ref for ref, _n in pins if ref in connectors} | {home[ref] for ref, _n in pins if ref in active and ref in home}
         if len(ends) < 2:
             continue
         plain = [n for n in group if "$" not in n] or list(group)
-        name = min(plain, key=lambda n: (not interface_name(n), -len(f.net_pins.get(n, [])), n))
+        name = min(plain, key=lambda n: (not (known.get(n) or interface_name(n)), -len(f.net_pins.get(n, [])), n))
         ends = sorted(ends)
         # Hatta blok varsa konnektörler birbirine değil bloğa bağlı gösterilir.
         blocks = [e for e in ends if e not in connectors]
@@ -136,7 +230,21 @@ def build_diagram(board: Board, outline: list[Section], lang: str = "en") -> Dia
                 if a in connectors and b in connectors and blocks:
                     continue
                 links[(a, b)].append(name)
-    edges = [Edge(a, b, _label(n, lang), nets=sorted(set(n), key=natural)) for (a, b), n in links.items()]
+    flows = _flows(board, {**{r: home[r] for r in active if r in home}, **{r: r for r in connectors}})
+    about: dict[str, set[str]] = defaultdict(set)
+    for block in board.blocks:
+        s = sections.get(str(block.get("block_id")))
+        if s and (name := _block_interface(block)):
+            about[s.title].add(name)
+    edges = []
+    for (a, b), n in links.items():
+        names = about[b] if a in connectors else about[a] if b in connectors else set()
+        # Konnektörle blok arasındaki hatların hiçbiri adından tanınmıyorsa bloğun arayüzü yazılır.
+        if len(set(n)) > 1 and len(names) == 1 and not any(known.get(x) or interface_name(x) for x in n):
+            label = next(iter(names))
+        else:
+            label = _label(n, lang, known)
+        edges.append(Edge(a, b, label, nets=sorted(set(n), key=natural), to_b=(a, b) in flows, to_a=(b, a) in flows))
 
     power: dict[tuple[str, str], list[str]] = defaultdict(list)
     rails = f.rail_facts()
@@ -157,6 +265,10 @@ def build_diagram(board: Board, outline: list[Section], lang: str = "en") -> Dia
         values = list(dict.fromkeys(volts[n] for n in nets))
         text = nets[0].lstrip("/") if len(nets) == 1 else ", ".join(values)
         edges.append(Edge(a, b, text if len(text) <= MAX_LABEL else text[:MAX_LABEL - 1] + "…", True, nets))
+    linked = {x for e in edges for x in (e.a, e.b)}
+    for s in sections.values():
+        if not s.include and s.title not in linked:
+            nodes.pop(s.title, None)
     d = Diagram(list(nodes.values()), sorted(edges, key=lambda e: (e.power, natural(e.a), natural(e.b))))
     _place(d)
     return d
@@ -213,7 +325,8 @@ class Line:
     points: list[tuple[float, float]]
     edge: Edge
     label: tuple[float, float] | None = None     # etiketin sol kenarı, çizginin y'si
-    arrow: bool = False                          # sonda ok
+    end_arrow: bool = False
+    start_arrow: bool = False
 
 
 @dataclass
@@ -325,7 +438,7 @@ def layout(d: Diagram) -> Layout:
         label = (points[0][0] + 5, points[0][1])
         if first[0] != e.a:
             points.reverse()
-        lines.append(Line(points, e, label, e.power))
+        lines.append(Line(points, e, label, e.power or e.to_b, e.to_a))
     width = max([b.x + b.w for b in boxes] + [p[0] for li in lines for p in li.points], default=0) + MARGIN
     return Layout(width, tall + 2 * MARGIN, boxes, lines)
 
@@ -356,16 +469,17 @@ def render_png(d: Diagram, scale: float = 3.0) -> tuple[bytes, float, float]:
         p.setPen(QPen(color, 1.8 if line.edge.power else 1.2, Qt.SolidLine, Qt.FlatCap, Qt.MiterJoin))
         p.setBrush(Qt.NoBrush)
         p.drawPolyline(QPolygonF([QPointF(*q) for q in line.points]))
-        if line.arrow:
-            x, y = line.points[-1]
-            back = 8 if line.points[-2][0] > x else -8
+        heads = [(line.points[-1], line.points[-2])] if line.end_arrow else []
+        heads += [(line.points[0], line.points[1])] if line.start_arrow else []
+        for (x, y), inner in heads:
+            back = 8 if inner[0] > x else -8
             p.setPen(Qt.NoPen)
             p.setBrush(color)
             p.drawPolygon(QPolygonF([QPointF(x, y), QPointF(x + back, y - 4), QPointF(x + back, y + 4)]))
     p.setFont(font(13))
     for line in at.lines:
         x, y = line.label
-        x += 6 if line.edge.power else 0                   # ok ucuyla çakışmasın
+        x += 6 if line.end_arrow or line.start_arrow else 0                   # ok ucuyla çakışmasın
         metrics = QFontMetricsF(p.font())
         text = metrics.elidedText(line.edge.label, Qt.ElideRight, STUB - 14)
         box = QRectF(x, y - 8, metrics.horizontalAdvance(text) + 5, 16)

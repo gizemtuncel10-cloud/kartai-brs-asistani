@@ -50,8 +50,12 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 ## Blok şeması (`diagram.py`, kullanıcı isteği)
 - 3.1'e konur: konnektörler, seçili 3.x blokları ve aralarındaki arayüzler. Netlistten kodla çizilir, model karışmaz.
 - Arayüz adı net adından (CAN, SPI, RS-422…); tanınmayan tek sinyal kendi adıyla, çoğu "n signals" diye yazılır.
-- Seri direnç/ferrit/sigortadan geçilir (`facts.py` kuralı), kondansatörden geçilmez. Yalnız karta giren ve karttan çıkan
-  besleme okludur; sinyallerin yönü ve iç raylar gösterilmez.
+- Seri direnç/ferrit/sigortadan geçilir (`facts.py` kuralı). Kuplaj kondansatörü, trafo ve ortak mod bobininden yalnız
+  Ethernet, USB, PCIe, SGMII gibi hızlı hatlarda geçilir. Adsız hat, entegre pininin datasheet adından ya da USB konnektöründen tanınır.
+- "interface" türü blok Başlıklar'da işaretli olmasa da bağlantısı varsa numarasız çizilir (kullanıcı isteği).
+- Kart özeti kullanılır (kullanıcı isteği): sinyal okunun yönü blokların `signal_flow` metnindeki "J1 → U3" zincirinden, adsız
+  konnektör hatlarının arayüz adı bloğun adından/işlevinden gelir. Özet yeni bağlantı ekleyemez; bağlantı netlistte olmalı.
+- Karta giren ve karttan çıkan besleme kırmızı okludur; iç raylar gösterilmez.
 
 ## Açık sorular
 - Şablonun gerçek sütun adları (metin sütunu şimdilik "Text"), sabit değerleri ve madde no biçimi nedir?

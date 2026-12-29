@@ -32,7 +32,52 @@ def test_links_follow_netlist(tmp_path, power_doc):  # noqa: F811
     assert "Processor" not in {n.id for n in build_diagram(board, outline).nodes}
 
 
+def test_ethernet_and_usb_through_capacitors_and_magnetics(tmp_path):
+    def part(ref, cat, *nets, **kw):
+        pins = [{"pin": str(i), "net": n[0], "datasheet_name": n[1]} if isinstance(n, tuple) else {"pin": str(i), "net": n}
+                for i, n in enumerate(nets, 1)]
+        return {"refdes": ref, "category": cat, "populated": True, "pins": pins, **kw}
+    block = lambda i, name, kind, *refs: {"block_id": i, "name": name, "kind": kind, "components": list(refs)}  # noqa: E731
+    board = Board(tmp_path / "b.json", {
+        "meta": {"board_name": "S"}, "verified_rails": [{"net": "GND", "type": "ground", "nominal_voltage": 0}],
+        "blocks": [block("B1", "Processor", "functional", "U1"), block("B2", "Ethernet PHY", "interface", "U2", "T1"),
+                   block("B3", "Amplifier", "functional", "U3"), block("B4", "Unused Interface", "interface", "U4")],
+        "components": [
+            part("U1", "ic", "RGMII_TXD0", "USB_DP", ("N$8", "SSTX_P"), "AMP_OUT"),
+            part("U2", "ic", "RGMII_TXD0", ("N$1", "MDI0_P"), ("N$2", "MDI0_N")),
+            part("T1", "discrete", "N$1", "N$2", "N$3", "N$4", type="Ethernet transformer"),
+            part("J1", "connector", "N$3", "N$4"),
+            part("J2", "connector", "USB_DP", "N$9", description="CONN USB TYPE-C"), part("C1", "passive", "N$8", "N$9"),
+            part("U3", "ic", "AMP_IN", "AMP_OUT"), part("C2", "passive", "AMP_IN", "AMP_OUT"), part("J3", "connector", "AMP_IN"),
+            part("U4", "ic", "GND")]})
+    outline = build_outline(board)
+    d = build_diagram(board, outline)
+    assert {(e.a, e.b): e.label for e in d.edges} == {
+        ("Ethernet PHY", "J1"): "Ethernet", ("Ethernet PHY", "Processor"): "RGMII", ("J2", "Processor"): "USB",
+        ("Amplifier", "J3"): "AMP_IN", ("Amplifier", "Processor"): "AMP_OUT"}          # C2 geri besleme: geçilmez
+    titles = {n.id: n.title for n in d.nodes}
+    assert titles["Ethernet PHY"] == "Ethernet PHY" and "Unused Interface" not in titles
+
+
+def test_summary_gives_direction_and_name_but_no_new_link(tmp_path, board_doc):
+    doc = board_doc
+    doc["components"] += [{"refdes": r, "category": c, "populated": True, "pins": [{"pin": str(i), "net": n} for i, n in enumerate(nets)]}
+                          for r, c, nets in (("J5", "connector", ["TX_P", "TX_N", "LOOP"]), ("U5", "ic", ["TX_P", "TX_N", "D1"]),
+                                             ("U6", "ic", ["D1", "LOOP"]))]
+    doc["blocks"] = [{"block_id": "B1", "name": "RS-422 Interface", "kind": "functional", "components": ["U5"],
+                      "signal_flow": "J5 → R9 → U5 -> U6. U5 → J10"},
+                     {"block_id": "B2", "name": "Processor", "kind": "functional", "components": ["U6"],
+                      "signal_flow": ["J5 → U6", "U6 → J5"]}]
+    board = Board(tmp_path / "b.json", doc)
+    d = build_diagram(board, build_outline(board))
+    assert {(e.a, e.b): (e.label, e.to_b, e.to_a) for e in d.edges} == {
+        ("J5", "RS-422 Interface"): ("RS-422", True, False), ("Processor", "RS-422 Interface"): ("D1", False, True),
+        ("J5", "Processor"): ("LOOP", True, True)}
+
+
 def test_interface_names():
+    assert [interface_name(n) for n in ("USBDP", "USB1_D_N", "ETH0TXP", "MDI0_P", "TRD1_N", "METHOD", "PCIE1TX")] == [
+        "USB", "USB", "Ethernet", "Ethernet", "Ethernet", "", "PCIe"]
     assert [interface_name(n) for n in ("/CAN1_H", "RS-422_TX", "I2C0_SDA", "SCANNER", "N$12")] == ["CAN", "RS-422", "I2C", "", ""]
 
 

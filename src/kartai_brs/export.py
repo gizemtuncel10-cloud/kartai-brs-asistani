@@ -31,9 +31,9 @@ _T = {
                 "Taslak: {total} gereksinimin {n} tanesi henüz onaylanmadı; bunlar (Taslak) olarak işaretlidir."),
     "draft": ("(Draft)", "(Taslak)"),
     "figure": ("The main blocks, the connectors and the interfaces between them are shown in the figure \"{cap}\". Red arrows are "
-               "power entering or leaving the board; the other lines are signals without a stated direction.",
+               "power entering or leaving the board. The other lines are signals; a line without an arrow has no stated direction.",
                "Ana bloklar, konnektörler ve aralarındaki arayüzler \"{cap}\" şeklinde gösterilmiştir. Kırmızı oklar karta giren "
-               "ya da karttan çıkan beslemedir; öbür çizgiler yönü belirtilmeyen sinyallerdir."),
+               "ya da karttan çıkan beslemedir. Öbür çizgiler sinyallerdir; oksuz çizginin yönü belirtilmemiştir."),
     "figure_cap": ("{board} Block Diagram", "{board} Blok Şeması"),
     "matrix": ("The verification method and the acceptance test criteria of each requirement are listed in the table \"{cap}\".",
                "Her gereksinimin doğrulama yöntemi ve kabul testi ölçütü \"{cap}\" tablosunda listelenir."),
@@ -129,7 +129,7 @@ def build_document(board: str, outline: list[Section], requirements: list[Requir
             items.append(Item("Information", TBD, status="Draft"))
         if section.number == ARCHITECTURE_SECTION and figure:
             cap = _t("figure_cap", lang).format(board=board)
-            items.append(Item("Information", _t("figure", lang).format(cap=cap), caption=cap, notes="Netlist", status="Draft",
+            items.append(Item("Information", _t("figure", lang).format(cap=cap), caption=cap, notes="Netlist; yönler şematik analizdeki sinyal akışından", status="Draft",
                               figure=figure))
     return Document(board, lang, items, unplaced(outline, requirements))
 
