@@ -80,6 +80,9 @@ def read_examples(path: str | Path) -> ExampleSheet:
     raise ExampleSheetError("Başlık satırı bulunamadı. Sütunlar: Bölüm, İyi Örnek, Kötü Örnek.")
 
 
+_EMPTY = {"-", "–", "—"}           # "örnek yok" anlamında yazılan çizgi
+
+
 def _rows(ws) -> list[list]:
     rows = [list(r) for r in ws.iter_rows(values_only=True)]
     for m in ws.merged_cells.ranges:                     # Excel değeri yalnız sol üst hücrede tutar
@@ -91,6 +94,8 @@ def _rows(ws) -> list[list]:
 
 def _collect(rows, cols, first_row) -> ExampleSheet:
     out, section = ExampleSheet(), ""
+    inherited: list[int] = []
+    same: list[int] = []
     if "bad" not in cols:
         out.warnings.append("'Kötü Örnek' sütunu yok; yalnız iyi örnekler kullanılacak.")
     if "section" not in cols:
@@ -99,15 +104,25 @@ def _collect(rows, cols, first_row) -> ExampleSheet:
         def cell(name):
             c = cols.get(name)
             v = row[c] if c is not None and c < len(row) else None
-            return str(v).strip() if v is not None else ""
-        section = cell("section") or section
+            text = str(v).strip() if v is not None else ""
+            return "" if text in _EMPTY else text
+        own = cell("section")
+        section = own or section
         good, bad = cell("good"), cell("bad")
         info, guidance = cell("info"), cell("guidance")
         if not (good or bad or info or guidance):
             continue
         if not section and "section" in cols:
             out.warnings.append(f"{n}. satır: Bölüm boş, genel örnek sayıldı.")
+        elif not own and "section" in cols:
+            inherited.append(n)
+        if good and " ".join(good.split()).casefold() == " ".join(bad.split()).casefold():
+            same.append(n)
         out.examples.append(Example(section, good, bad, n, info, guidance))
     if not out.examples:
         raise ExampleSheetError("Başlık bulundu ama altında örnek yok.")
+    if inherited:
+        out.warnings.append("Bölümü boş satırlar üstteki bölüme sayıldı: " + ", ".join(map(str, inherited)) + ".")
+    if same:
+        out.warnings.append("İyi ve kötü örneği aynı olan satırlar: " + ", ".join(map(str, same)) + ".")
     return out

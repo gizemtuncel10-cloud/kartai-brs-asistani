@@ -33,7 +33,7 @@ def test_examples_headers_and_merged_section(tmp_path):
     s = read_examples(p)
     assert [(e.section, e.good, e.bad, e.row) for e in s.examples] == [
         ("2.2 Power", "good 1", "bad 1", 3), ("2.2 Power", "", "bad 2", 4), ("Genel", "good 3", "", 6)]
-    assert s.sections == ["2.2 Power", "Genel"] and not s.warnings
+    assert s.sections == ["2.2 Power", "Genel"] and s.warnings == ["Bölümü boş satırlar üstteki bölüme sayıldı: 4."]
 
 
 @pytest.mark.parametrize("rows", [[["a", "b"]], [["Bölüm", "İyi Örnek", "Kötü Örnek"]]])
@@ -138,3 +138,10 @@ def test_examples_guidance_and_info_columns(tmp_path):
     assert [(e.section, e.good, e.info, e.guidance) for e in s.examples] == [
         ("2.2 Power", "good 1", "bilgi", "Toleransı yaz"), ("2.2 Power", "good 2", "", "Toleransı yaz"),
         ("3.1", "", "", "Yalnız talimat")]
+
+
+def test_examples_dash_is_empty_and_identical_pair_is_reported(tmp_path):
+    s = read_examples(book(tmp_path / "a.xlsx", [["Bölüm", "İyi Örnek", "Kötü Örnek", "BRS Generation"],
+                                                 ["A", "-", "bad", "kural"], ["A", "Good  one", "good one", "–"]]))
+    assert [(e.good, e.bad, e.guidance) for e in s.examples] == [("", "bad", "kural"), ("Good  one", "good one", "")]
+    assert s.warnings == ["İyi ve kötü örneği aynı olan satırlar: 3."]
