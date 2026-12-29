@@ -101,6 +101,16 @@ class BoardFacts:
                             todo.append((other, [*via, ref]))
         return dict(out)
 
+    def resistors(self, net: str) -> list[str]:
+        """Hatta bağlı dirençler: pull-up/pull-down, sonlandırma, seri."""
+        out = []
+        for ref, other in self._two_pin.get(net, []):
+            value = self.ohm(ref)
+            if value:
+                kind = "pull-down" if other in self.grounds else "pull-up" if other in self.rails else "seri ya da sonlandırma"
+                out.append(f"{ref} {fmt(value, 'Ω')} {kind}, {other}")
+        return out
+
     # --- hesaplar ----------------------------------------------------------
     def _dividers(self) -> dict[str, dict]:
         """Entegre pinine bağlı, tek raydan toprağa giden direnç bölücüler: ray gerilimi / pin gerilimi çarpanı."""

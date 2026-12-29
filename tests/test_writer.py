@@ -239,3 +239,18 @@ def test_data_units():
     got = [q for q, _r, _a in find_quantities("2.97 Gbit/s, 10 Mb/s, 8 GT/s, 35 RPM, 0.006°, 3.3Vp, 25°C, 12.5 kbps")]
     assert [(round(v, 6), u) for v, u in got] == [(2.97e9, "bit/s"), (1e7, "bit/s"), (8e9, "T/s"), (35, "rpm"), (0.006, "°"), (3.3, "V"),
                                                   (25, "°C"), (12500, "bit/s")]
+
+
+def test_resistors_are_given_and_rest_of_ruled_section_is_asked(power_doc, tmp_path):
+    power_doc["components"].append({**part("R40", "passive", ["CAN_IO", "5V0"]), "value": "4k7"})
+    f = BoardFacts(Board(tmp_path / "b.json", power_doc))
+    assert "R40 4.7 kΩ pull-up, 5V0" in f.resistors("CAN_IO")
+    match = {"rules": [{"id": i, "applies": "yes", "reason": "x", "targets": [{"subject": "CAN", "refs": ["CAN_IO"], "blocks": ["B02"]}]}
+                       for i in ("R2", "R3", "R4")]}
+    rules = {"requirements": [{"rule": i, "text": f"The board shall pull CAN_IO up with 4.7 kOhm in case {i[1]}, rise time 10 % to 90 %.", "basis": ["CAN_IO"]}
+                              for i in ("R2", "R3", "R4")]}
+    client = FakeClient(lambda k, p: match if k == "match" else rules if k == "rules" else None)
+    r = make(power_doc, client, tmp_path).run()
+    assert not any("Düzeltin" in q.flag for q in r.requirements if q.rule)
+    asked = next(p for k, p, _m in client.calls if k == "general" and "CAN" in p["section"])
+    assert len(asked["already_written"]) == 3

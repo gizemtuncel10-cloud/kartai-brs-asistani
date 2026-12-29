@@ -31,9 +31,9 @@ _T = {
                 "Taslak: {total} gereksinimin {n} tanesi henüz onaylanmadı; bunlar (Taslak) olarak işaretlidir."),
     "draft": ("(Draft)", "(Taslak)"),
     "figure": ("The main blocks, the connectors and the interfaces between them are shown in the figure \"{cap}\". Red arrows are "
-               "power entering or leaving the board. The other lines are signals; a line without an arrow has no stated direction.",
-               "Ana bloklar, konnektörler ve aralarındaki arayüzler \"{cap}\" şeklinde gösterilmiştir. Kırmızı oklar karta giren "
-               "ya da karttan çıkan beslemedir. Öbür çizgiler sinyallerdir; oksuz çizginin yönü belirtilmemiştir."),
+               "power entering, leaving or converted on the board. The other lines are signals; a line without an arrow has no stated direction.",
+               "Ana bloklar, konnektörler ve aralarındaki arayüzler \"{cap}\" şeklinde gösterilmiştir. Kırmızı oklar karta giren, "
+               "karttan çıkan ya da kartta dönüştürülen beslemedir. Öbür çizgiler sinyallerdir; oksuz çizginin yönü belirtilmemiştir."),
     "figure_cap": ("{board} Block Diagram", "{board} Blok Şeması"),
     "matrix": ("The verification method and the acceptance test criteria of each requirement are listed in the table \"{cap}\".",
                "Her gereksinimin doğrulama yöntemi ve kabul testi ölçütü \"{cap}\" tablosunda listelenir."),
@@ -252,7 +252,8 @@ def word_bytes(doc: Document) -> bytes:
                     run.font.size, run.font.bold = Pt(9), r == 0
                 if r == 0:
                     cell._tc.get_or_add_tcPr().append(element("w:shd", val="clear", color="auto", fill="D9E2F3"))
-        word.add_paragraph().paragraph_format.space_after = Pt(4)
+        gap = word.add_paragraph().paragraph_format              # Word tablodan sonra paragraf ister; boş sayfa açmasın
+        gap.space_after, gap.line_spacing = Pt(0), Pt(8)
 
     def turn_page(landscape: bool) -> None:
         part = word.add_section(WD_SECTION.NEW_PAGE)
@@ -313,11 +314,11 @@ def word_bytes(doc: Document) -> bytes:
         p.add_run(clean(item.text))
         if n == len(headings) - 1:
             field_end(p)
-    word.add_page_break()
-
+    first = True
     for item in doc.items:
         if item.kind == "Heading":
-            word.add_heading(clean(item.text), min(item.level, 9))
+            heading = word.add_heading(clean(item.text), min(item.level, 9))
+            heading.paragraph_format.page_break_before, first = first or None, False
             continue
         p = word.add_paragraph()
         if item.req_id:

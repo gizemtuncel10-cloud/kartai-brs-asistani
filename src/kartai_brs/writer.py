@@ -42,6 +42,7 @@ _PLACEHOLDER = re.compile(r"\[(?!TBD\]|\d+(?::\d+)?\])(?:[^\]]{2,}|[A-Za-z])\]|<
 _RANGE = re.compile(r"([A-Za-z]\w*?)\[(\d+):(\d+)\]")
 _SUBJECT = re.compile(r"(?:^|[.\n]\s*)(?:The |Each )?([A-Z][A-Z0-9_\-]{2,})(?: [A-Z]{2})?(?: [Bb]oard)? shall\b")
 _EXAMPLE_CONNECTOR = re.compile(r"(?<![\w-])(?:KN|CN|XS|J|P)\d{1,3}(?!\w)")
+_EDGES = re.compile(r"10\s*%\s*(?:to|-|–|ile)\s*90\s*%|90\s*%\s*(?:to|-|–|ile)\s*10\s*%")       # yükselme süresinin ölçüm noktaları
 _COUNT = re.compile(r"\((\d+)\)")
 _NOT_A_BOARD = {"FPGA", "BOARD", "SOC", "CPU", "MCU", "CPLD", "PHY", "RTC", "ADC", "DAC", "EEPROM", "CAN", "SPI", "I2C", "UART", "USB",
                 "LED", "RS-422", "RS-232", "RS-485", "ARINC-429", "MIL-STD-1553", "MIL-STD-1553B", "PCIE", "JTAG", "RVDT", "RTD"}
@@ -113,7 +114,7 @@ class Writer:
         text = "\n".join(f"{e.good}\n{e.bad}" for e in examples)
         names = set(_SUBJECT.findall(text)) - _NOT_A_BOARD | set(_EXAMPLE_CONNECTOR.findall(text))
         self.foreign = {t for t in names if t not in own and t not in board.name} - self.placeholders
-        self.example_counts = {int(n) for n in _COUNT.findall(text) if int(n) > 2}
+        self.example_counts = {int(n) for n in _COUNT.findall(text) if int(n) > 4}
         self.example_values = pool_of(" ".join(f"{e.good} {e.bad}" for e in examples))
         self.result = WriteResult()
         self.targets: dict[str, list[dict]] = {}
@@ -379,7 +380,7 @@ class Writer:
             if not (s.functional and s.include) or not s.block_ids:
                 continue
             ruled = {r.rule for r in self.result.requirements if r.section == s.title and r.rule}
-            if len(ruled) >= 3 or ruled and all(kinds.get(b) == "power" for b in s.block_ids):
+            if ruled and all(kinds.get(b) == "power" for b in s.block_ids):
                 continue
             parts = [str(c) for b in self.board.blocks if str(b.get("block_id")) in s.block_ids for c in b.get("components") or []
                      if self.facts.parts.get(str(c), {}).get("category") in ("ic", "discrete", "connector")]
@@ -422,7 +423,8 @@ class Writer:
     def _part(self, ref: str, level: int) -> dict:
         f, c = self.facts, self.facts.parts[ref]
         pins = [p for p in c.get("pins") or [] if p.get("net")]
-        out = {"ref": ref, "mpn": c.get("mpn"), "type": c.get("type"), "description": c.get("description"),
+        ohm = self.facts.ohm(ref)
+        out = {"ref": ref, "resistance": fmt(ohm, "Ω") if ohm else None, "mpn": c.get("mpn"), "type": c.get("type"), "description": c.get("description"),
                "block": c.get("block_id"), "role": c.get("role")}
         reg = c.get("regulator_analysis") or {}
         if reg:
@@ -452,6 +454,12 @@ class Writer:
         f = self.facts
         direct = list(dict.fromkeys(p for r in refs if (p := r if r in f.parts else r.rpartition(".")[0]) in f.parts))
         nets = {r for r in refs if r in f.nets}
+        signals = set(nets)                                      # dirençleri verilecek hatlar: dayanaklar ve entegre pinleri
+        if level < 2:
+            signals |= {str(p["net"]) for d in direct if f.parts[d].get("category") == "ic" for p in f.parts[d].get("pins") or [] if p.get("net")}
+        for r in refs:
+            part, _, pin = r.rpartition(".")
+            signals |= {str(p["net"]) for p in (f.parts.get(part) or {}).get("pins") or [] if str(p.get("pin")) == pin and p.get("net")}
         rails = f.rail_facts()
         for r in rails:                                          # rayı üreten dönüştürücünün özellikleri de gerekir
             if r["net"] in nets:
@@ -465,6 +473,7 @@ class Writer:
                 "other_parts_in_block": [" | ".join(str(x) for x in (p, f.parts[p].get("mpn"), f.parts[p].get("type"),
                                                                       f.parts[p].get("role")) if x) for p in dict.fromkeys(others)],
                 "net_connections": {n: [f"{r}.{p}" for r, p in f.net_pins[n]][:15] for n in sorted(nets) if n not in f.rails},
+                "resistors": {n: r[:4] for n in sorted(signals) if n not in f.rails and (r := f.resistors(n))},
                 "external_nets": {n: f.external[n][:3] for n in sorted(nets) if n in f.external}}
 
     def _detail(self, refs: list[str], blocks: list[str], extra) -> dict:
@@ -511,6 +520,8 @@ class Writer:
     def _unknown_values(self, text: str, pool) -> list[str]:
         out = []
         for q, raw, at in find_quantities(text):
+            if any(m.start() <= at < m.end() for m in _EDGES.finditer(text)):
+                continue
             if re.match(r"\W*(bandwidth|bant)", text[at + len(raw):], re.I) or known(q, pool) or q[0] == 0:
                 continue
             why = "copied from the example" if known(q, self.example_values) else "not in the given data"
@@ -598,6 +609,7 @@ class Writer:
         def run():
             nets = {n.lstrip("/") for n in self.facts.nets}
             words = {w for r in self.result.requirements for w in re.findall(r"(?<![\w$+\-/.])[A-Z][A-Z0-9]{1,6}(?![\w$])", r.text)}
+            words -= set(re.findall(r"[A-Z0-9]+", self.board.name))
             terms = sorted((words | {"BRS"}) - nets - set(self.facts.parts) - {"TBD"})
             answer, _errors = self._ask(prompts.WRITE_ACRONYMS.format(language=prompts.LANGUAGE[self.lang]), {"terms": terms},
                                         lambda a: [] if isinstance(a.get("acronyms"), list) else ['"acronyms" list is missing'])

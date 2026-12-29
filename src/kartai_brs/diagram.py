@@ -1,7 +1,7 @@
 """Kartın blok şeması: konnektörler, onaylanan fonksiyonel bloklar ve aralarındaki arayüzler.
 
 Bağlantılar netlistten kodla çıkarılır, model çizmez. Kart özeti (blokların adı, işlevi, sinyal akışı) yalnız var olan
-bağlantıya yön ve ad verir; netlistte karşılığı olmayan bağlantı çizilmez. Kart içinde kalan raylar gösterilmez.
+bağlantıya yön ve ad verir; netlistte karşılığı olmayan bağlantı çizilmez. Kart içinde yalnız güç blokları arasındaki besleme gösterilir.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ _INTERFACES = {"CAN": "CAN", "CANH": "CAN", "CANL": "CAN", "CANFD": "CAN", "SPI"
                "SWDIO": "SWD", "SWCLK": "SWD", "LVDS": "LVDS", "HDMI": "HDMI", "SATA": "SATA", "MIL1553": "MIL-STD-1553",
                "ARINC429": "ARINC 429", "DDR3": "DDR3", "DDR4": "DDR4", "EMMC": "eMMC"}
 _INTERFACES |= {"MDI": "Ethernet", "TRD": "Ethernet", "GBE": "Ethernet", "GIGE": "Ethernet", "LAN": "Ethernet", "MDC": "MDIO",
-                "MII": "MII", "GMII": "GMII", "SSTX": "USB", "SSRX": "USB", "ULPI": "ULPI", "DISPLAYPORT": "DisplayPort"}
+                "MII": "MII", "GMII": "GMII", "SSTX": "USB", "SSRX": "USB", "ULPI": "ULPI", "A429": "ARINC 429", "ARINC": "ARINC 429", "DISPLAYPORT": "DisplayPort"}
 # Bitişik yazılan adlar: USBDP, ETH0TXP, PCIE1TX…
 _PREFIX = re.compile(r"(USB|ETHERNET|ETH(?=\d|TX|RX|MDI)|RGMII|SGMII|RMII|GMII|PCIE|SATA|HDMI|LVDS|MDI(?=\d|P|N))")
 # Kondansatör ya da trafo üzerinden bağlanan hızlı arayüzler
@@ -173,7 +173,7 @@ def _flows(board: Board, node_of: dict[str, str]) -> set[tuple[str, str]]:
 def _block_interface(block: dict) -> str:
     """Bloğun adı (yoksa işlevi) tek bir arayüzü anıyorsa o."""
     for key in ("name", "function"):
-        text = str(block.get(key) or "").replace("RS-", "RS").replace("MIL-STD-", "MIL")
+        text = str(block.get(key) or "").replace("RS-", "RS").replace("ARINC-", "ARINC").replace("MIL-STD-", "MIL")
         found = {n for w in re.findall(r"[A-Za-z0-9]+", text) if (w[:1].isupper()) and (n := interface_name(w))}
         if found:
             return found.pop() if len(found) == 1 else ""
@@ -214,6 +214,7 @@ def build_diagram(board: Board, outline: list[Section], lang: str = "en") -> Dia
                if home.get(r) == s.title and f.parts[r].get("category") == "ic" and r in active]
         nodes[s.title] = Node(s.title, f"{s.number} {s.title}" if s.include else s.title, ", ".join(ics[:2]) + (f" +{len(ics) - 2}" if len(ics) > 2 else ""))
 
+    guards = {r for r in active if re.search(r"\b(esd|tvs)\b", fold(f"{f.parts[r].get('type') or ''} {f.parts[r].get('description') or ''}"))}
     links: dict[tuple[str, str], list[str]] = defaultdict(list)
     for group in _groups(f, known, bridges):
         pins = [(ref, net) for net in group for ref, _p in f.net_pins.get(net, [])]
@@ -225,9 +226,14 @@ def build_diagram(board: Board, outline: list[Section], lang: str = "en") -> Dia
         ends = sorted(ends)
         # Hatta blok varsa konnektörler birbirine değil bloğa bağlı gösterilir.
         blocks = [e for e in ends if e not in connectors]
+        # Hattı yalnız ESD koruması olarak tutan blok araya girer: konnektörden ötesine ikinci çizgi çekilmez.
+        busy = {home[ref] for ref, _n in pins if ref in active - guards and ref in home}
+        shield = set(blocks) - busy if busy else set()
         for i, a in enumerate(ends):
             for b in ends[i + 1:]:
                 if a in connectors and b in connectors and blocks:
+                    continue
+                if shield and (a in connectors and b in busy or b in connectors and a in busy):
                     continue
                 links[(a, b)].append(name)
     flows = _flows(board, {**{r: home[r] for r in active if r in home}, **{r: r for r in connectors}})
@@ -248,21 +254,32 @@ def build_diagram(board: Board, outline: list[Section], lang: str = "en") -> Dia
 
     power: dict[tuple[str, str], list[str]] = defaultdict(list)
     rails = f.rail_facts()
+    made_in = {r["net"]: {home[p["part"]] for p in r["produced_by"] if home.get(p["part"])} for r in rails}
+    pin_net = {f"{ref}.{p.get('pin')}": str(p.get("net")) for ref, c in connectors.items() for p in c.get("pins") or []}
     for rail in rails:
-        refs = {p.split(" ")[0].rpartition(".")[0] for p in f.external.get(rail["net"], [])}
+        ends = {p.split(" ")[0] for p in f.external.get(rail["net"], [])}
+        refs = {p.rpartition(".")[0] for p in ends}
+        for p in rail["produced_by"]:                            # kart içindeki güç zinciri: bir bloğun ürettiğini öbürü çevirir
+            for a in made_in.get(str(p["from_rail"]), ()):
+                b = home.get(p["part"])
+                if b and a != b and p["from_rail"] not in power[(a, b)]:
+                    power[(a, b)].append(p["from_rail"])
         makers = {home[p["part"]] for p in rail["produced_by"] if home.get(p["part"])}
         if rail["role"] == "board_input":
             blocks = {home[r] for r, _p in f.net_pins.get(rail["net"], []) if r in active and r in home}
-            for ref in refs:
-                for b in blocks:
-                    power[(ref, b)].append(rail["net"])
+            for end in sorted(ends):
+                for b in blocks:                                 # sigorta/ferrit sonrası değil, konnektördeki ad
+                    if pin_net[end] not in power[(end.rpartition(".")[0], b)]:
+                        power[(end.rpartition(".")[0], b)].append(pin_net[end])
         elif rail["role"] == "board_output":
             for ref in refs:
                 for b in makers:
                     power[(b, ref)].append(rail["net"])
     volts = {r["net"]: r["voltage"] for r in rails}
     for (a, b), nets in power.items():
-        values = list(dict.fromkeys(volts[n] for n in nets))
+        if not nets:
+            continue
+        values = list(dict.fromkeys(volts.get(n, "TBD") for n in nets))
         text = nets[0].lstrip("/") if len(nets) == 1 else ", ".join(values)
         edges.append(Edge(a, b, text if len(text) <= MAX_LABEL else text[:MAX_LABEL - 1] + "…", True, nets))
     linked = {x for e in edges for x in (e.a, e.b)}

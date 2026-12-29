@@ -114,3 +114,23 @@ def test_figure_in_word_and_excel(tmp_path, power_doc):  # noqa: F811
     assert len(word.inline_shapes) == 1 and [s.page_width > s.page_height for s in word.sections] == [False, True, False]
     assert "SYNPWR Block Diagram" in [p.text for p in word.paragraphs]
     assert len(load_workbook(BytesIO(excel_bytes(doc)))["Diagram"]._images) == 1
+
+
+def test_power_chain_fused_name_and_esd(tmp_path):
+    def part(ref, cat, *nets, **kw):
+        return {"refdes": ref, "category": cat, "populated": True, "pins": [{"pin": str(i), "net": n} for i, n in enumerate(nets, 1)], **kw}
+    rail = lambda n, v: {"net": n, "type": "ground" if not v else "positive_supply", "nominal_voltage": v}  # noqa: E731
+    board = Board(tmp_path / "b.json", {
+        "meta": {"board_name": "S"}, "verified_rails": [rail("VIN", 28.0), rail("VIN_F", 28.0), rail("VP", 28.0), rail("5V0", 5.0), rail("GND", 0)],
+        "blocks": [{"block_id": f"B{i}", "name": n, "kind": k, "components": c} for i, (n, k, c) in enumerate((
+            ("Protection", "power", ["F1", "U1"]), ("Converter", "power", ["U2"]), ("Processor", "functional", ["U3"]),
+            ("USB Port", "interface", ["U4"])), 1)],
+        "components": [part("J1", "connector", "VIN", "GND"), part("F1", "discrete", "VIN", "VIN_F", type="Fuse"), part("U1", "ic", "VIN_F", "VP"),
+                       part("U2", "ic", "VP", "5V0"), part("U3", "ic", "5V0", "USB_DP"), part("U4", "ic", "USB_DP", "GND", type="ESD protection"),
+                       part("J2", "connector", "USB_DP", "GND")],
+        "test_knowledge": {"power_tree_code": [
+            {"rail": "VP", "source": "U1", "input_rail": "VIN_F", "source_kind": "koruma"},
+            {"rail": "5V0", "source": "U2", "input_rail": "VP", "source_kind": "regülatör"}]}})
+    d = build_diagram(board, build_outline(board))
+    assert {(e.a, e.b): e.label for e in d.edges if e.power} == {("J1", "Protection"): "VIN", ("Protection", "Converter"): "VP"}
+    assert {(e.a, e.b) for e in d.edges if not e.power} == {("J2", "USB Port"), ("Processor", "USB Port")}

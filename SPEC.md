@@ -35,7 +35,8 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 - Hesap kodda: gerilim bölücüden koruma/etkinleştirme seviyesi, akım algılama direncinden akım sınırı ("hesaplandı, onaylayın").
 - Denetim: birimli her sayı verilen kart verisinde olmalı; örnekten kopyalanan değer, kalan yer tutucu, belirsiz ifade, kartta
   olmayan parça ya da sinyal aralığı (`AD_[0:5]`), örnekteki kart/konnektör adı, İngilizce maddede Türkçe metin düzeltme turuna gider (en fazla 3), düzelmezse maddede "Düzeltin: …" işareti kalır, metin değiştirilmez.
-- Kuralı olmayan fonksiyonel başlıklar kart verisinden genel kalıpla yazılır ve işaretlenir. 1.1, 1.2, 3.1 metinleri ve 1.4
+- Kuralı olmayan fonksiyonel başlıklar kart verisinden genel kalıpla yazılır ve işaretlenir. Kuralı olan başlıkta da kuralların
+  değinmediği işlevler (enable, kesme, uyarı hattı…) aynı yolla sorulur; yalnız güç başlıkları bunun dışındadır. 1.1, 1.2, 3.1 metinleri ve 1.4
   kısaltmaları da modelle yazılır. 1.3, 4, 5, 7, 8 bölümleri örnek BRS okununca gelecek.
 - Dayanıklılık: istek girdi bütçesine göre kısalır ya da parça gruplarına bölünür; kesilen cevap sürdürülür, tekrar kırpılır;
   düşünmede sınırı dolduran iş ikiye bölünür; başarısız iş 20 ve 60 sn sonra yeniden denenir; 401/403/404 hemen durdurur.
@@ -58,7 +59,8 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 - "interface" türü blok Başlıklar'da işaretli olmasa da bağlantısı varsa numarasız çizilir (kullanıcı isteği).
 - Kart özeti kullanılır (kullanıcı isteği): sinyal okunun yönü blokların `signal_flow` metnindeki "J1 → U3" zincirinden, adsız
   konnektör hatlarının arayüz adı bloğun adından/işlevinden gelir. Özet yeni bağlantı ekleyemez; bağlantı netlistte olmalı.
-- Karta giren ve karttan çıkan besleme kırmızı okludur; iç raylar gösterilmez.
+- Karta giren, karttan çıkan ve bir güç bloğundan öbürüne giden besleme kırmızı okludur; tüketici blokların beslemesi gösterilmez.
+  Hattı yalnız ESD koruması olarak tutan blok, konnektörle asıl blok arasında çizilir.
 
 ## Açık sorular
 - Şablonun gerçek sütun adları (metin sütunu şimdilik "Text"), sabit değerleri ve madde no biçimi nedir?
