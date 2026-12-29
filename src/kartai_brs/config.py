@@ -37,7 +37,6 @@ class AppConfig:
     sample_brs_file: str = ""
     output_dir: str = ""
     review_brs_file: str = ""
-    review_rules_file: str = ""
     review_design: bool = True
     language: str = "en"
     write_excel: bool = True

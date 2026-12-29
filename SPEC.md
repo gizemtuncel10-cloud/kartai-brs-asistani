@@ -68,8 +68,9 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
   Hattı yalnız ESD koruması olarak tutan blok, konnektörle asıl blok arasında çizilir.
 
 ## Gözden geçirme (kullanıcı isteği, 2026-12-29) (`checks.py`, `brs_html.py`, `reviewer.py`)
-- Girdi: hazır BRS (HTML) ya da uygulamada yazılan BRS; şematik analiz (Girdi ekranı); kural Excel'i (Sınıflandırma, Kötü Örnek,
+- Girdi: hazır BRS (HTML) ya da uygulamada yazılan BRS; şematik analiz (Girdi ekranı); kural listesi (Sınıflandırma, Kötü Örnek,
   İyi Örnek, BRS Check Requirement, BRS Check Design, BRS Generation, Doğrulama Yöntemi, doğrulama ölçütü).
+- Yazma ve gözden geçirme aynı Excel'i kullanır, Girdi ekranında bir kez seçilir (kullanıcı kararı). Bölüm ile Sınıflandırma aynı sütun sayılır.
 - Asıl kontrol "BRS Check Requirement" ile yapılır. Kart yüklüyse "BRS Check Design" ile şematik ve datasheet karşılaştırması da
   yapılır (kapatılabilir); model dayanak gösterir, kod dayanağı denetler. Veri yetmiyorsa "doğrulanamadı" denir.
 - Kod kontrolleri modelsiz de çalışır ("Hızlı kontrol"). Maddeye eşlenmeyen ama kartta karşılığı olan kural "eksik gereksinim

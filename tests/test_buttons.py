@@ -266,11 +266,14 @@ def test_every_button_and_file_dialog(server, files, monkeypatch):
         # 7. Gözden geçirme
         click(w.next_button)
         cp = w.check_page
-        assert "kontrol kuralları" in cp.status.text() and not cp.start_button.isEnabled()
+        assert "BRS dosyası" in cp.status.text() and not cp.start_button.isEnabled()
+        assert "yalnız iyi / kötü örneklere göre" in cp.rules_status.text()
+        w.step_list.setCurrentRow(1)
+        dialog(ip.examples.button, choose(files / "kontrol.xlsx"))
+        assert "Gözden geçirme: 1 yazım, 1 tasarım" in ip.examples.status.text() and "Kurallar: 1 satır" in cp.rules_status.text()
+        w.step_list.setCurrentRow(6)
         dialog(cp.brs.button, choose(files / "eski brs.html"))
         assert "1 madde, 1 bölüm" in cp.brs.status.text() and cp.table.item(0, 0).text() == "A-1"
-        dialog(cp.rules.button, choose(files / "kontrol.xlsx"))
-        assert "1 kural: 1 yazım kontrolü, 1 tasarım" in cp.rules.status.text()
         click(cp.quick)
         wait(lambda: not cp.running)
         assert "Yalnız kod kontrolü" in cp.status.text()

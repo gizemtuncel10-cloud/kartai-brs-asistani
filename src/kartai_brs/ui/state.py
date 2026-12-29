@@ -4,6 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..board import Board, DatasheetScan
+from ..checks import CheckSheet
 from ..draft import load_draft, save_draft
 from ..examples import ExampleSheet
 from ..outline import Section, build_outline
@@ -22,6 +23,7 @@ class AppState(QObject):
         self.board: Board | None = None
         self.datasheets: DatasheetScan | None = None
         self.examples: ExampleSheet | None = None
+        self.checks: CheckSheet | None = None        # aynı Excel'in gözden geçirme sütunları
         self.outline: list[Section] = []
         self.outline_approved = False
         self.requirements: list[Requirement] = []

@@ -12,10 +12,8 @@ from PySide6.QtWidgets import (
 
 from ... import keystore
 from ...brs_html import BrsDocument, BrsFileError, read_brs
-from ...checks import CheckSheet, read_checks
 from ...config import AppConfig, config_dir, save_config
 from ...draft import work_dir
-from ...examples import ExampleSheetError
 from ...export import export_review
 from ...llm.client import LLMClient
 from ...reviewer import ERROR, INFO, SEVERITY, WARNING, Reviewer, ReviewResult, document_from_requirements
@@ -34,7 +32,6 @@ class CheckPage(QWidget):
         super().__init__()
         self.config, self.state = config, state
         self.client_factory = LLMClient
-        self.sheet: CheckSheet | None = None
         self.document: BrsDocument | None = None
         self.result: ReviewResult | None = None
         self._shown = ReviewResult()         # tabloda görünen
@@ -58,9 +55,9 @@ class CheckPage(QWidget):
         row.addStretch(1)
         inner.addLayout(row)
         self.brs = _PathRow("BRS dosyası (HTML)", "Dışa aktarılmış .html / .htm", self._pick_brs)
-        self.rules = _PathRow("Kontrol kuralları (Excel)", "Sınıflandırma, Kötü Örnek, İyi Örnek, BRS Check Requirement…", self._pick_rules)
         inner.addLayout(self.brs)
-        inner.addLayout(self.rules)
+        self.rules_status = status_label()
+        inner.addWidget(self.rules_status)
         self.design = QCheckBox("Kartla da karşılaştır (BRS Check Design)")
         self.design.setChecked(config.review_design)
         self.design.toggled.connect(lambda v: self._design_changed(v))
@@ -121,11 +118,9 @@ class CheckPage(QWidget):
         self.tabs.addTab(self.log, "Günlük")
         lay.addWidget(self.tabs, 1)
 
-        state.inputs_changed.connect(self.refresh)
+        state.inputs_changed.connect(self._inputs_changed)
         state.requirements_changed.connect(self.refresh)
         state.writing_changed.connect(self._busy)
-        if config.review_rules_file:
-            self.load_rules(config.review_rules_file)
         if config.review_brs_file:
             self.load_brs(config.review_brs_file)
         self.refresh()
@@ -167,12 +162,6 @@ class CheckPage(QWidget):
         if path:
             self.load_brs(path)
 
-    def _pick_rules(self) -> None:
-        start = str(Path(self.config.review_rules_file).parent) if self.config.review_rules_file else ""
-        path = QFileDialog.getOpenFileName(self, "Kontrol kuralları", start, "Excel (*.xlsx *.xlsm)")[0]
-        if path:
-            self.load_rules(path)
-
     def load_brs(self, path: str) -> None:
         self.brs.edit.setText(path)
         try:
@@ -188,21 +177,11 @@ class CheckPage(QWidget):
             self._save_config()
         self._clear_result()
 
-    def load_rules(self, path: str) -> None:
-        self.rules.edit.setText(path)
-        try:
-            self.sheet = read_checks(path)
-        except ExampleSheetError as exc:
-            self.sheet = None
-            set_status(self.rules.status, str(exc), False)
-        else:
-            r = self.sheet.rules
-            set_status(self.rules.status, " ".join([
-                f"{len(r)} kural: {sum(1 for x in r if x.check)} yazım kontrolü, {sum(1 for x in r if x.design)} tasarım kontrolü, "
-                f"{sum(1 for x in r if x.method or x.criteria)} doğrulama bilgisi.", *self.sheet.warnings]), None if self.sheet.warnings else True)
-            self.config.review_rules_file = path
-            self._save_config()
-        self._clear_result()
+    def _inputs_changed(self) -> None:
+        """Kart ya da kural listesi değişti: eski sonuç artık geçerli değil."""
+        if not self.running and self.result is not None:
+            self._clear_result()
+        self.refresh()
 
     def _source_changed(self) -> None:
         self._clear_result()
@@ -230,7 +209,13 @@ class CheckPage(QWidget):
             shown = [self.table.item(r, 2).text() for r in range(self.table.rowCount())]
             if shown != [i.text for i in (doc.items if doc else [])]:
                 self._fill(Reviewer(doc, None, None, None, None).review if doc else ReviewResult())
-        board, m = self.state.board, self.config.model
+        board, m, sheet = self.state.board, self.config.model, self.state.checks
+        if sheet is None:
+            set_status(self.rules_status, "○ Kural listesi seçilmemiş (Girdi).")
+        else:
+            n = sum(1 for x in sheet.rules if x.check)
+            set_status(self.rules_status, f"✓ Kurallar: {len(sheet.rules)} satır, {n} tanesinde BRS Check Requirement dolu" if n else
+                       "○ Kural listesinde BRS Check Requirement sütunu yok ya da boş; yalnız iyi / kötü örneklere göre kontrol edilir.", True if n else None)
         if board is None:
             set_status(self.board_status, "○ Kart yüklü değil (Girdi). Yalnız yazım kontrolü yapılır.")
         else:
@@ -238,15 +223,14 @@ class CheckPage(QWidget):
         ready = bool(self.document and self.document.items) if not app else bool(self.state.requirements)
         idle = not self.running and not self._other
         self.brs.button.setEnabled(idle and not app)
-        self.rules.button.setEnabled(idle)
         self.source.setEnabled(idle)
         self.design.setEnabled(idle and board is not None)
         self.quick.setEnabled(idle and ready)
-        self.start_button.setEnabled(idle and ready and self.sheet is not None and bool(m.api_url and m.model_name))
+        self.start_button.setEnabled(idle and ready and sheet is not None and bool(m.api_url and m.model_name))
         self.stop_button.setEnabled(self.running)
         self.save.setEnabled(idle and self.result is not None)
         if idle and self.result is None:
-            missing = [t for ok, t in ((ready, "BRS" if app else "BRS dosyası"), (self.sheet, "kontrol kuralları"), (m.api_url and m.model_name, "model (Ayarlar)")) if not ok]
+            missing = [t for ok, t in ((ready, "BRS" if app else "BRS dosyası"), (sheet, "kural listesi (Girdi)"), (m.api_url and m.model_name, "model (Ayarlar)")) if not ok]
             set_status(self.status, "Eksik: " + ", ".join(missing) + "." if missing else "Hazır.")
 
     # --- çalıştırma ----------------------------------------------------------------
@@ -255,7 +239,7 @@ class CheckPage(QWidget):
         if self.running or doc is None:
             return
         st, m = self.state, self.config.model
-        board, sheets, sheet, design = st.board, st.datasheets.matched if st.datasheets else {}, self.sheet, self.design.isChecked()
+        board, sheets, sheet, design = st.board, st.datasheets.matched if st.datasheets else {}, st.checks, self.design.isChecked()
         cache = (work_dir(board) if board else config_dir() / "calisma") / "gozden"
         if model and self.fresh.isChecked():
             shutil.rmtree(cache, ignore_errors=True)

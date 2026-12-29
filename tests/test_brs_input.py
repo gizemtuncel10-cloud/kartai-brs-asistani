@@ -61,3 +61,13 @@ def test_rowspan_and_encoding(tmp_path):
     p.write_text("<p>boş</p>")
     with pytest.raises(BrsFileError, match="bulunamadı"):
         read_brs(p)
+
+
+def test_single_sheet_serves_writing_and_review(tmp_path):
+    p = sheet(tmp_path, ["Arayüz", "Sınıflandırma", "Kötü Örnek", "İyi Örnek", "Ek Bilgi", "BRS Generation", "BRS Check Requirement",
+                         "BRS Check Design", "Doğrulama Yöntemi", "Verification Notes"],
+              ["Discrete", "Discrete Input", "bad", "good", "koşul", "üret", "yazım", "tasarım", "Test_Board", "ölçüt"])
+    e, r = read_examples(p).examples[0], read_checks(p).rules[0]
+    assert (e.interface, e.section, e.good, e.bad, e.info, e.guidance) == ("Discrete", "Discrete Input", "good", "bad", "koşul", "üret")
+    assert (r.topic, r.info, r.guidance, r.check, r.design, r.method, r.criteria) == (
+        "Discrete / Discrete Input", "koşul", "üret", "yazım", "tasarım", "Test_Board", "ölçüt")

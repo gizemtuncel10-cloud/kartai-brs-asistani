@@ -105,7 +105,7 @@ class WritePage(QWidget):
              f"Datasheet: {len(st.datasheets.matched)} parça eşleşti" if st.datasheets else "",
              "Datasheet klasörü okunmamış (Girdi); yalnız analiz dosyasındaki datasheet bilgisi kullanılır")
         show("examples", sheet is not None, f"Kurallar: {len(sheet.examples)} satır" if sheet else "",
-             "İyi / kötü örnek listesi seçilmemiş (Girdi)")
+             "Kural listesi seçilmemiş (Girdi)")
         show("outline", st.outline_approved, "Başlıklar onaylandı", "Başlıklar onaylanmamış (Başlıklar)")
         self.write.setEnabled(not self.running and not self._other and model and st.board is not None and sheet is not None and st.outline_approved)
         self.tables.setEnabled(not self.running and not self._other and st.board is not None)

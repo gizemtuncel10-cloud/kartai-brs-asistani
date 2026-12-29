@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...board import BoardError, load_board, scan_datasheets
+from ...checks import read_checks
 from ...config import LANGUAGES, AppConfig, save_config
 from ...examples import ExampleSheetError, read_examples
 from .. import theme
@@ -51,7 +52,7 @@ class InputPage(QWidget):
         inner = QVBoxLayout(box)
         self.analysis = _PathRow("Şematik analiz JSON'u", "KARTAI çıktısı: …_analiz.json", self._pick_analysis)
         self.sheets = _PathRow("Datasheet klasörü", "Datasheet JSON'larının klasörü", self._pick_sheets)
-        self.examples = _PathRow("İyi / kötü örnekler (Excel)", "Sütunlar: Arayüz, Bölüm, İyi Örnek, Kötü Örnek, Ek Bilgi, BRS Generation", self._pick_examples)
+        self.examples = _PathRow("Kural listesi (Excel)", "Arayüz, Sınıflandırma, Kötü / İyi Örnek, Ek Bilgi, BRS Generation, BRS Check…", self._pick_examples)
         self.sample = _PathRow("Dolu örnek BRS (isteğe bağlı)", "Başka bir kartın doldurulmuş BRS'si", self._pick_sample)
         for r in (self.analysis, self.sheets, self.examples, self.sample):
             inner.addLayout(r)
@@ -72,7 +73,7 @@ class InputPage(QWidget):
         inner.addLayout(row)
         lay.addWidget(box)
 
-        preview = QGroupBox("Örnek listesi")
+        preview = QGroupBox("Kural listesi")
         pl = QVBoxLayout(preview)
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["Arayüz", "Bölüm", "İyi örnek", "Kötü örnek", "Ek bilgi", "BRS Generation"])
@@ -111,7 +112,7 @@ class InputPage(QWidget):
             self.load_datasheets(path)
 
     def _pick_examples(self) -> None:
-        path = self._open("İyi / kötü örnekler", self.config.examples_file, "Excel (*.xlsx *.xlsm)")
+        path = self._open("Kural listesi", self.config.examples_file, "Excel (*.xlsx *.xlsm)")
         if path:
             self.load_examples(path)
 
@@ -195,18 +196,20 @@ class InputPage(QWidget):
     def load_examples(self, path: str) -> None:
         self.examples.edit.setText(path)
         try:
-            sheet = read_examples(path)
+            sheet, checks = read_examples(path), read_checks(path)
         except ExampleSheetError as exc:
-            self.state.examples = None
+            self.state.examples = self.state.checks = None
             self.table.setRowCount(0)
             set_status(self.examples.status, str(exc), False)
             self.state.inputs_changed.emit()
             return
-        self.state.examples = sheet
+        self.state.examples, self.state.checks = sheet, checks
         self.config.examples_file = path
         self._save()
         good, bad = sum(1 for e in sheet.examples if e.good), sum(1 for e in sheet.examples if e.bad)
         text = f"{len(sheet.sections)} bölümde {good} iyi, {bad} kötü örnek, {sum(1 for e in sheet.examples if e.guidance)} yazım talimatı."
+        text += (f" Gözden geçirme: {sum(1 for x in checks.rules if x.check)} yazım, {sum(1 for x in checks.rules if x.design)} tasarım kontrolü, "
+                 f"{sum(1 for x in checks.rules if x.method or x.criteria)} doğrulama bilgisi.")
         set_status(self.examples.status, " ".join([text, *sheet.warnings]), None if sheet.warnings else True)
         self.table.setRowCount(len(sheet.examples))
         for r, e in enumerate(sheet.examples):
