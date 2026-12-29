@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+test-report.xml
+# Kart verisi, BRS ve örnek listeleri repoya girmez
+*.xlsx
+*.xlsm
+*.docx
+*.htm
+*.html
+*_analiz.json

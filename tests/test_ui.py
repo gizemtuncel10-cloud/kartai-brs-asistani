@@ -1,0 +1,93 @@
+import json
+
+import pytest
+from openpyxl import Workbook
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from kartai_brs import keystore
+from kartai_brs.config import AppConfig, load_config
+from kartai_brs.requirements import APPROVED, PENDING
+from kartai_brs.ui.main_window import STEP_TITLES, MainWindow
+
+
+@pytest.fixture
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+def wait(cond, ms=5000):
+    for _ in range(ms // 10):
+        if cond():
+            return
+        QTest.qWait(10)
+    raise AssertionError("zaman aşımı")
+
+
+@pytest.fixture
+def window(app, tmp_path, board_doc):
+    (tmp_path / "ds").mkdir()
+    (tmp_path / "ds" / "SYN5400RGYT.json").write_text("{}")
+    (tmp_path / "b_analiz.json").write_text(json.dumps(board_doc), encoding="utf-8")
+    wb = Workbook()
+    for r in (["Bölüm", "İyi Örnek", "Kötü Örnek"], ["2.2", "shall", "should"]):
+        wb.active.append(r)
+    wb.save(tmp_path / "ornek.xlsx")
+    w = MainWindow(AppConfig(analysis_file=str(tmp_path / "b_analiz.json"), datasheet_dir=str(tmp_path / "ds"),
+                             examples_file=str(tmp_path / "ornek.xlsx")))
+    wait(lambda: w.state.datasheets is not None and w.state.datasheets.matched)
+    yield w
+    w.close()
+
+
+def test_flow(window):
+    w = window
+    assert w.step_list.count() == len(STEP_TITLES) == w.stack.count()
+    assert "SYN-TMP1" in w.input_page.sheets.status.text() and w.input_page.table.rowCount() == 1
+    page = w.outline_page
+    page.approve.click()
+    assert w.state.outline_approved and w.write_page.checks["outline"].text().startswith("✓")
+    row = next(i for i, s in enumerate(w.state.outline) if s.functional)
+    page.table.item(row, 1).setText("Primary Power Block")
+    assert w.state.outline[row].title == "Primary Power Block" and not w.state.outline_approved
+    page.table.item(row, 0).setCheckState(Qt.Unchecked)
+    assert not w.state.outline[row].include and w.state.outline[row + 1].number == "3.2"
+    page.add_section("Ek blok")
+    assert [s.title for s in w.state.outline if s.functional][-1] == "Ek blok"
+
+    w.write_page.tables.click()
+    rp, reqs = w.review_page, w.state.requirements
+    assert rp.table.rowCount() == 3 == len(reqs)
+    rp.accept.click()
+    assert reqs[0].status == APPROVED
+    rp.text.setPlainText("The board shall …")
+    assert reqs[0].text == "The board shall …" and reqs[0].edited and reqs[0].status == PENDING
+    rp.table.selectRow(1)
+    rp.values.item(2, 1).setText("RESET_N")
+    assert reqs[1].table[3][1] == "RESET_N"
+    rp.filter.setCurrentIndex(rp.filter.findData("flag"))
+    assert rp.table.isRowHidden(2) and not rp.table.isRowHidden(1)
+    w.toggle_theme()
+    w.toggle_theme()
+
+
+def test_settings_saves_key_outside_config(window):
+    s = window.settings_page
+    s.url.setText("https://sunucu/v1")
+    s.name.setText("model-x")
+    s.key.setText("gizli-123")
+    s.save_button.click()
+    cfg = load_config()
+    assert cfg.model.model_name == "model-x" and "gizli-123" not in json.dumps(cfg.to_dict())
+    assert keystore.get_api_key("model1") == ("gizli-123", "session") and not s.key.text()
+    s.delete_key.click()
+    assert keystore.get_api_key("model1")[0] is None
+
+
+def test_missing_files_do_not_break_start(app, tmp_path):
+    w = MainWindow(AppConfig(analysis_file=str(tmp_path / "yok.json"), examples_file=str(tmp_path / "yok.xlsx"),
+                             datasheet_dir=str(tmp_path / "yok")))
+    wait(lambda: "açılamadı" in w.input_page.analysis.status.text())
+    assert not w.write_page.tables.isEnabled()
+    w.close()
