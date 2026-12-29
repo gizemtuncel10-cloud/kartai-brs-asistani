@@ -217,3 +217,25 @@ def test_single_letter_and_state_placeholders_are_caught(tmp_path, power_doc):
     w = Writer(Board(tmp_path / "b.json", power_doc), None, None, [], None)
     found = w.problems("The board shall disable 5V0 within [t] ms after CAN_IO is [active:high], bus D[0], [TBD].", set())
     assert [p for p in found if "placeholder" in p] == ["placeholder left: [t]", "placeholder left: [active:high]"]
+
+
+def test_names_ranges_and_units_of_the_examples_are_caught(tmp_path, power_doc):
+    power_doc["components"].append(part("J9", "connector", [f"/IO/DISC_{i}" for i in range(4)] + ["/IO/LINK_OK"]))
+    sheet = ExampleSheet([Example("Rate", "XYZ-100 LS shall run at 250 kbps ± 50 ppm on KN4 with LINK_OK, SOME_SIG.", "QRST shall work.", 2,
+                                  info="250 kbps örnek"), Example("D", "FPGA shall provide six (6) inputs.", "", 3)])
+    w = Writer(Board(tmp_path / "b.json", power_doc), None, sheet, [], None)
+    check = lambda t, pool=frozenset(): w.problems(t, set(pool))  # noqa: E731
+    assert w.foreign == {"XYZ-100", "QRST", "KN4"} and w.placeholders == {"SOME_SIG"} and w.example_counts == {6}
+    assert not check("The SYNPWR shall read DISC_[0:3] and LINK_OK by the FPGA.")
+    assert check("The board shall read DISC_[0:5].") == ["DISC_[0:5] is not on the board"]
+    assert len(check("The XYZ-100 shall send on KN4.")) == 2
+    assert len(check("The board shall run at 250 kbps ± 50 ppm.")) == 2
+    assert not check("The board shall run at 1 Mbps.", {(1e6, "bit/s")})
+    assert check("The board shall respond within <x> ms, VOLTAGE LEVEL V.") == ["placeholder left: <x>", "placeholder left: VOLTAGE LEVEL"]
+    assert check("The board shall send CLP (BÜTÜNLÜK).") == ["Turkish text in an English requirement"]
+
+
+def test_data_units():
+    got = [q for q, _r, _a in find_quantities("2.97 Gbit/s, 10 Mb/s, 8 GT/s, 35 RPM, 0.006°, 3.3Vp, 25°C, 12.5 kbps")]
+    assert [(round(v, 6), u) for v, u in got] == [(2.97e9, "bit/s"), (1e7, "bit/s"), (8e9, "T/s"), (35, "rpm"), (0.006, "°"), (3.3, "V"),
+                                                  (25, "°C"), (12500, "bit/s")]

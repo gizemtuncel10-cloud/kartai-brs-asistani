@@ -113,9 +113,9 @@ def _collect(rows, cols, first_row) -> ExampleSheet:
             v = row[c] if c is not None and c < len(row) else None
             text = str(v).strip() if v is not None else ""
             return "" if text in _EMPTY else text
-        own, own_interface = cell("section"), cell("interface")
-        if own_interface and own_interface != interface and not own:
-            section = own = own_interface                # başka arayüzün bölümü sürmesin
+        own, own_interface = (" ".join(cell(x).split()) for x in ("section", "interface"))
+        if own_interface and not own:
+            section = own = own_interface                # arayüzü yazılı, bölümü boş: üstteki bölüm sürmesin
         interface = own_interface or ("" if own and own != section else interface)
         section = own or section
         good, bad = cell("good"), cell("bad")

@@ -150,9 +150,10 @@ def test_examples_dash_is_empty_and_identical_pair_is_reported(tmp_path):
 def test_examples_interface_column(tmp_path):
     s = read_examples(book(tmp_path / "a.xlsx", [
         ["Arayüz", "Bölüm", "Kötü Örnek", "İyi Örnek", "Ek Bilgi", "BRS Generation"],
-        ["Power", "Power Generation", "bad 1", "good 1", None, "* kural"], ["Power", None, "bad 2", "good 2"],
-        ["Ethernet", None, "bad 3", "good 3"], [None, "Genel", None, "good 4"]]))
+        ["Power", "Power Generation", "bad 1", "good 1", None, "* kural"], [None, None, "bad 2", "good 2"],
+        ["Power", "-", "bad 3", "-"], ["M1553", "Architecture/\nRedundancy", "", "good 3"], [None, "Genel", None, "good 4"]]))
     assert [(e.interface, e.section, e.good, e.bad, e.guidance) for e in s.examples] == [
         ("Power", "Power Generation", "good 1", "bad 1", "* kural"), ("Power", "Power Generation", "good 2", "bad 2", ""),
-        ("Ethernet", "Ethernet", "good 3", "bad 3", ""), ("", "Genel", "good 4", "", "")]
-    assert [e.topic for e in s.examples] == ["Power / Power Generation", "Power / Power Generation", "Ethernet", "Genel"]
+        ("Power", "Power", "", "bad 3", ""), ("M1553", "Architecture/ Redundancy", "good 3", "", ""), ("", "Genel", "good 4", "", "")]
+    assert [e.topic for e in s.examples] == ["Power / Power Generation", "Power / Power Generation", "Power",
+                                           "M1553 / Architecture/ Redundancy", "Genel"]

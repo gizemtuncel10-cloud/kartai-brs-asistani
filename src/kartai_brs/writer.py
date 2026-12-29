@@ -37,7 +37,14 @@ POWER_SECTION = "2.2"
 GENERAL_FLAG = "Bu konu için Excel'de kural yok; genel kalıpla yazıldı"
 _VAGUE = re.compile(r"\b(should|adequate(?:ly)?|sufficient(?:ly)?|appropriate(?:ly)?|approximately|user[- ]friendly)\b", re.I)
 _MUST_TR = re.compile(r"m[ae]l[ıi](?:d[ıi]r|lar|ler)?\b", re.I)
-_PLACEHOLDER = re.compile(r"\[(?!TBD\])(?:[^\]]{2,}|[A-Za-z])\]")
+_PLACEHOLDER = re.compile(r"\[(?!TBD\]|\d+(?::\d+)?\])(?:[^\]]{2,}|[A-Za-z])\]|<[A-Za-zÇĞİÖŞÜçğıöşü][^<>]{0,40}>"
+                          r"|\b(?:VOLTAGE|CURRENT|RESISTANCE|TOLERANCE) (?:LEVEL|VALUE)\b")
+_RANGE = re.compile(r"([A-Za-z]\w*?)\[(\d+):(\d+)\]")
+_SUBJECT = re.compile(r"(?:^|[.\n]\s*)(?:The |Each )?([A-Z][A-Z0-9_\-]{2,})(?: [A-Z]{2})?(?: [Bb]oard)? shall\b")
+_EXAMPLE_CONNECTOR = re.compile(r"(?<![\w-])(?:KN|CN|XS|J|P)\d{1,3}(?!\w)")
+_COUNT = re.compile(r"\((\d+)\)")
+_NOT_A_BOARD = {"FPGA", "BOARD", "SOC", "CPU", "MCU", "CPLD", "PHY", "RTC", "ADC", "DAC", "EEPROM", "CAN", "SPI", "I2C", "UART", "USB",
+                "LED", "RS-422", "RS-232", "RS-485", "ARINC-429", "MIL-STD-1553", "MIL-STD-1553B", "PCIE", "JTAG", "RVDT", "RTD"}
 
 
 @dataclass
@@ -100,7 +107,13 @@ class Writer:
         self.style = [Rule(f"R{e.row}", e).payload() for e in examples if is_general(e)]
         self.cache_dir, self.log, self.progress, self.cancelled, self.sleep = cache_dir, log, progress, cancelled, sleep
         self.tokens = TokenEstimate()
-        self.placeholders = {t for t in example_tokens(sheet) if t not in self.facts.nets and f"/{t}" not in self.facts.nets}
+        own = {n.rpartition("/")[2] for n in self.facts.nets} | self.facts.nets | set(self.facts.parts)
+        self.net_names = own
+        self.placeholders = {t for t in example_tokens(sheet) if t not in own and t not in board.name}
+        text = "\n".join(f"{e.good}\n{e.bad}" for e in examples)
+        names = set(_SUBJECT.findall(text)) - _NOT_A_BOARD | set(_EXAMPLE_CONNECTOR.findall(text))
+        self.foreign = {t for t in names if t not in own and t not in board.name} - self.placeholders
+        self.example_counts = {int(n) for n in _COUNT.findall(text) if int(n) > 2}
         self.example_values = pool_of(" ".join(f"{e.good} {e.bad}" for e in examples))
         self.result = WriteResult()
         self.targets: dict[str, list[dict]] = {}
@@ -339,8 +352,8 @@ class Writer:
             blocks = [str(b) for _r, t in items for b in t.get("blocks") or []] + section.block_ids
             extra = {"section": f"{section.number} {section.title}", "general_style": self.style, "rules": entries}
             data = self._detail(refs, blocks, extra)
-            pool = pool_of(json.dumps(data, ensure_ascii=False)) | pool_of(" ".join(
-                f"{r.example.guidance} {r.example.info}" for r in rules))
+            told = pool_of(" ".join(f"{r.example.guidance} {r.example.info}" for r in rules))
+            pool = pool_of(json.dumps(data, ensure_ascii=False)) | (told - self.example_values)
             answer, errors = self._ask(self._system(prompts.WRITE_RULES), {**extra, "data": data},
                                        lambda a: self._check_written(a, pool, rules))
             self._collect(section, answer, pool, data, {r.id: r for r in rules})
@@ -476,6 +489,14 @@ class Writer:
             out.append('no "-malıdır/-melidir"')
         left = _PLACEHOLDER.findall(text) + sorted(t for t in self.placeholders if re.search(rf"(?<!\w){re.escape(t)}(?!\w)", text))
         out += [f"placeholder left: {x}" for x in left]
+        out += [f"{x} is copied from the example; use this board's name" for x in sorted(self.foreign)
+                if re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-])", text)]
+        for name, a, b in _RANGE.findall(text):
+            ends = [re.compile(rf"{re.escape(name)}{i}(?!\d)") for i in (int(a), int(b))]
+            if not all(any(e.match(n) for n in self.net_names) for e in ends):
+                out.append(f"{name}[{a}:{b}] is not on the board")
+        if self.lang == "en" and re.search(r"[ğĞşŞıİçÇöÖüÜ]", text):
+            out.append("Turkish text in an English requirement")
         out += [f"vague word: {m}" for m in dict.fromkeys(_VAGUE.findall(text))]
         out += self._unknown_values(text, pool)
         prefixes = {re.match(r"[A-Za-z]+", r).group(0) for r in self.facts.parts if re.match(r"[A-Za-z]+\d", r)}
@@ -539,6 +560,8 @@ class Writer:
             rails = {q for r in data["rails"] for q in pool_of(str(r["voltage"]))}
             if any(known(q, computed) and not known(q, specs | rails) for q in quantities):
                 flags.append("Değer dirençlerden hesaplandı, onaylayın")
+            if self.example_counts & {int(n) for n in _COUNT.findall(text)}:
+                flags.append("Adet örnektekiyle aynı, kontrol edin")
             left = self.problems(text, pool)
             if left:
                 flags.append("Düzeltin: " + "; ".join(_tr(p) for p in left))
@@ -612,6 +635,7 @@ class Writer:
 
 
 _TR = (("placeholder left:", "yer tutucu kaldı:"), ("vague word:", "belirsiz ifade:"), ("is not on the board", "kartta yok"),
+       ("is copied from the example; use this board's name", "örnekteki ad"), ("Turkish text in an English requirement", "Türkçe metin kalmış"),
        ("text is identical to a bad example", "kötü örnekle aynı"), ('no "shall"', '"shall" yok'),
        ('no "-malıdır/-melidir"', '"-malıdır" yok'),
        ("copied from the example; use the board's value or TBD", "örnekten kopyalanmış olabilir"),

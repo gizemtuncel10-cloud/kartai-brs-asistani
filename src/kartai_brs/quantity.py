@@ -5,8 +5,8 @@ import re
 
 _SCALE = {"": 1.0, "p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9}
 _NUM = r"\d+(?:[.,]\d+)?"
-_UNIT = (r"(?:(?P<word>milliseconds?|MegaOhms?|megaohms?|°\s?C|℃|%)"
-         r"|(?P<pre>[pnuµμmkKMG])?(?P<base>V(?:DC|AC|dc|ac|pp|rms)?|Amper|[Aa]mps?|A|Hz|Watts?|W|[Oo]hms?|Ω|Ω|sec(?:onds?)?|sn|s|F|H))"
+_UNIT = (r"(?:(?P<word>milliseconds?|MegaOhms?|megaohms?|°\s?C|℃|°|%|ppm|RPM|rpm)"
+         r"|(?P<pre>[pnuµμmkKMG])?(?P<base>V(?:DC|AC|dc|ac|pp|p|rms|RMS)?|[Bb]ps|[Bb](?:it)?/sn?|T/s|Amper|[Aa]mps?|A|Hz|Watts?|W|[Oo]hms?|Ω|Ω|sec(?:onds?)?|sn|s|F|H))"
          r"(?![A-Za-zçğıöşüÇĞİÖŞÜ])")
 _SPLIT_VOLT = re.compile(r"(?<![\d.,])(\d+)V(\d+)(?!\d)")                      # 3V3, 1V8
 _QTY = re.compile(rf"(?<![\d.,])(?P<num>{_NUM})\s*(?:VDC\s*)?(?:{_UNIT})")
@@ -21,8 +21,10 @@ def _kind(m: re.Match) -> tuple[float, str]:
     if word:
         low = word.lower()
         return (1e-3, "s") if low.startswith("milli") else (1e6, "Ω") if low.startswith("mega") else \
-            (1.0, "%") if word == "%" else (1.0, "°C")
+            (1.0, low) if low in ("%", "ppm", "rpm", "°") else (1.0, "°C")
     base = m.group("base")
+    if base.lower().endswith("bps") or "/" in base:
+        return _SCALE[m.group("pre") or ""], "T/s" if base[0] == "T" else "bit/s"
     kind = "H" if base == "H" else "Hz" if base == "Hz" else _KIND.get(base[0].lower(), _KIND.get(base[0], base))
     return _SCALE[m.group("pre") or ""], kind
 

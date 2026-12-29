@@ -7,6 +7,8 @@ KARTAI'den ayrı bir uygulama (kullanıcı kararı, 2026-12-29).
 - KARTAI şematik analiz JSON'u, datasheet JSON klasörü.
 - İyi / kötü örnek listesi (.xlsx: Arayüz, Bölüm, Kötü Örnek, İyi Örnek, Ek Bilgi, BRS Generation; sütun sırası önemsiz,
   Arayüz ile son ikisi isteğe bağlı). Arayüz (Power, Ethernet…) kuralın hangi devre ailesiyle ilgili olduğunu modele söyler.
+  Arayüzü yazılı, bölümü boş ya da "-" olan satırın bölümü arayüzün adıdır. Ek Bilgi açıklama ya da koşul olabilir ("Kart üzerinde
+  akıllı bir komponent bulunuyor/bulunmuyor": FPGA, CPLD, MCU, işlemci, SoC). Yalnız kötü örneği olan satır da kuraldır; doğrusu yazılır.
   "BRS Generation" o maddeyi yazarken dikkat edilecekleri söyler ve modele o bölümün talimatı olarak verilir. Koda gömülmez, uygulamada yüklenir.
 - Dolu örnek BRS isteğe bağlı; yalnız yapı ve cümle kalıbı alınır, değerleri yeni karta kopyalanmaz.
 
@@ -32,7 +34,7 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 - Süreler ve verisi olmayan değerler TBD yazılır, "TBD değeri tamamlayın" işaretiyle gelir.
 - Hesap kodda: gerilim bölücüden koruma/etkinleştirme seviyesi, akım algılama direncinden akım sınırı ("hesaplandı, onaylayın").
 - Denetim: birimli her sayı verilen kart verisinde olmalı; örnekten kopyalanan değer, kalan yer tutucu, belirsiz ifade, kartta
-  olmayan parça düzeltme turuna gider (en fazla 3), düzelmezse maddede "Düzeltin: …" işareti kalır, metin değiştirilmez.
+  olmayan parça ya da sinyal aralığı (`AD_[0:5]`), örnekteki kart/konnektör adı, İngilizce maddede Türkçe metin düzeltme turuna gider (en fazla 3), düzelmezse maddede "Düzeltin: …" işareti kalır, metin değiştirilmez.
 - Kuralı olmayan fonksiyonel başlıklar kart verisinden genel kalıpla yazılır ve işaretlenir. 1.1, 1.2, 3.1 metinleri ve 1.4
   kısaltmaları da modelle yazılır. 1.3, 4, 5, 7, 8 bölümleri örnek BRS okununca gelecek.
 - Dayanıklılık: istek girdi bütçesine göre kısalır ya da parça gruplarına bölünür; kesilen cevap sürdürülür, tekrar kırpılır;

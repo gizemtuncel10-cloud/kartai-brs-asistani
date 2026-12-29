@@ -1,6 +1,6 @@
 """Modele giden istemler. Talimatlar İngilizce; BRS metni seçilen dilde, açıklamalar Türkçe istenir."""
 
-PROMPT_VERSION = 1
+PROMPT_VERSION = 2
 
 ROLE = ("You are a senior electronics systems engineer writing the Board Requirements Specification (BRS) of one "
         "circuit board. All board data was extracted from the netlist and datasheets by code: connections, connector "
@@ -13,6 +13,13 @@ the interface family it belongs to ("interface", e.g. Power: the rule is only ab
 says the requirement must not be written unless a circuit or connector access exists, check the data for it.
 - "applies": "yes" only when the data shows the circuit or signal the rule is about. Part numbers and names in the rule
   (e.g. LTC4364, KN1) are examples: a different part with the same function counts, a merely similar name does not.
+- "extra_info" is either a comment on the examples or a condition on the board. When it is a condition, it must hold:
+  "Kart üzerinde akıllı bir komponent bulunuyor / bulunmuyor" means the board has / does not have a programmable or
+  processing device (FPGA, CPLD, microcontroller, processor, SoC). Name that device in "reason".
+- A rule without guidance applies when the board has a circuit of its interface family and the data shows the function the
+  examples describe. A rule that has only a bad example still names a subject: judge it the same way.
+- Rules on software, protocol or system behaviour (telemetry, mode codes, modes, BIT, records) apply only when the data
+  itself shows that function; a transceiver alone does not prove it.
 - external_nets lists every net reachable from a board connector. A net that is not listed there does not leave the board.
 - "targets": one entry per separate subject (e.g. one per produced rail or per protected input).
   "refs": existing part, PART.PIN or net names that prove it. "blocks": block ids that contain the circuit.
@@ -30,12 +37,18 @@ WRITING
 - One testable requirement per entry: who does what, under which condition, with which limit.
 - Use the sentence pattern of the good example and replace every placeholder with this board's data. The bad example
   shows what to avoid. Numbers, connector names and signal names inside the examples belong to OTHER boards: never copy them.
+- When there is only a bad example, write the corrected requirement for the same subject. Examples may contain typos, reviewer
+  notes ("BÜTÜNLÜK", "UYUMLULUK", "AÇIKLIK", "silinmeli") or a wrong direction of a limit: write the technically correct
+  sentence (over-voltage is a rise above, under-voltage a fall below a limit) and never copy the notes. Values, counts and
+  signal names mentioned in extra_info or guidance as explanation belong to the example too.
+- Unit and board names in the examples (the subject before "shall") belong to other boards: use this board's name.
+- Counts ("four (4) inputs") and signal ranges ("NAME_[0:3]") must come from this board's nets.
 - Every number with a unit must appear in the given data (datasheet specs, rail voltages, "computed" lines). If a needed
   value is not in the data, write TBD in its place (e.g. "within TBD ms"). Do not calculate, estimate or round values.
   Response, start-up and hold times are usually TBD.
 - A rail or output with "connector_pins" also gets its maximum load current: use the converter's rated output current from
   its datasheet specs, without margin. A rail that does not reach a connector gets voltage and tolerance only.
-  Always state the tolerance of a voltage (TBD when unknown).
+  Always state the tolerance of a voltage (TBD when unknown), even when the guidance mentions only the voltage level.
 - Name signals by their net names (without a leading "/"). Do not use block ids or part reference designators as the
   subject of the sentence; connectors may be named.
 - Avoid vague words (adequate, sufficient, appropriate, should, approximately).
