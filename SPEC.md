@@ -67,11 +67,21 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 - Karta giren, karttan çıkan ve bir güç bloğundan öbürüne giden besleme kırmızı okludur; tüketici blokların beslemesi gösterilmez.
   Hattı yalnız ESD koruması olarak tutan blok, konnektörle asıl blok arasında çizilir.
 
+## Gözden geçirme (kullanıcı isteği, 2026-12-29) (`checks.py`, `brs_html.py`, `reviewer.py`)
+- Girdi: hazır BRS (HTML) ya da uygulamada yazılan BRS; şematik analiz (Girdi ekranı); kural Excel'i (Sınıflandırma, Kötü Örnek,
+  İyi Örnek, BRS Check Requirement, BRS Check Design, BRS Generation, Doğrulama Yöntemi, doğrulama ölçütü).
+- Asıl kontrol "BRS Check Requirement" ile yapılır. Kart yüklüyse "BRS Check Design" ile şematik ve datasheet karşılaştırması da
+  yapılır (kapatılabilir); model dayanak gösterir, kod dayanağı denetler. Veri yetmiyorsa "doğrulanamadı" denir.
+- Kod kontrolleri modelsiz de çalışır ("Hızlı kontrol"). Maddeye eşlenmeyen ama kartta karşılığı olan kural "eksik gereksinim
+  olabilir" diye, hiçbir maddede geçmeyen konnektör hatları ayrıca listelenir.
+- BRS değiştirilmez; önerilen metin özgün maddede olmayan değer içeremez (TBD). Sonuç Excel raporuna yazılır.
+
 ## Açık sorular
+- Kural Excel'inin son sütununun tam adı ve dışa aktarılan HTML BRS'nin düzeni nedir? (genel düzenler tanınıyor)
 - Şablonun gerçek sütun adları (metin sütunu şimdilik "Text"), sabit değerleri ve madde no biçimi nedir?
 - Madde sayısı şablondaki boş satırlara uydurulsun mu? (öneri: hayır)
 - Kartta karşılığı olmayan metinler (çevre, emniyet) örnekten işaretli mi gelsin? (öneri: evet, sayılar TBD)
 
 ## Durum
-- Hazır: ayarlar, girdi, başlıklar, kart tabloları, modelle yazım, inceleme, taslağın saklanması, Excel ve Word çıktısı.
+- Hazır: ayarlar, girdi, başlıklar, kart tabloları, modelle yazım, inceleme, taslağın saklanması, Excel ve Word çıktısı, gözden geçirme.
 - Sırada: örnek BRS'nin okunması; 4. bölümde ortak sıcaklık aralığı.

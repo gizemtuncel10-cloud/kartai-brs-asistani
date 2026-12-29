@@ -28,6 +28,7 @@ class WritePage(QWidget):
         self.config, self.state = config, state
         self._task = None
         self._results: list = []
+        self._other = False                  # Gözden Geçirme çalışıyor
         self.client_factory = LLMClient
         lay = QVBoxLayout(self)
         lay.addWidget(PageHeader("Yazım", "Excel'deki her satır bir kuraldır: kartta karşılığı varsa maddesi yazılır, yoksa "
@@ -75,11 +76,16 @@ class WritePage(QWidget):
         lay.addWidget(tabs, 1)
         state.inputs_changed.connect(self._inputs_changed)
         state.outline_changed.connect(self.refresh)
+        state.writing_changed.connect(self._busy)
         self.refresh()
 
     @property
     def running(self) -> bool:
         return self._task is not None
+
+    def _busy(self, on: bool) -> None:
+        self._other = on and not self.running
+        self.refresh()
 
     def _inputs_changed(self) -> None:
         if not self.running:
@@ -101,8 +107,8 @@ class WritePage(QWidget):
         show("examples", sheet is not None, f"Kurallar: {len(sheet.examples)} satır" if sheet else "",
              "İyi / kötü örnek listesi seçilmemiş (Girdi)")
         show("outline", st.outline_approved, "Başlıklar onaylandı", "Başlıklar onaylanmamış (Başlıklar)")
-        self.write.setEnabled(not self.running and model and st.board is not None and sheet is not None and st.outline_approved)
-        self.tables.setEnabled(not self.running and st.board is not None)
+        self.write.setEnabled(not self.running and not self._other and model and st.board is not None and sheet is not None and st.outline_approved)
+        self.tables.setEnabled(not self.running and not self._other and st.board is not None)
         self.stop_button.setEnabled(self.running)
 
     def _confirm_replace(self) -> bool:

@@ -45,7 +45,7 @@ class OutputPage(QWidget):
         super().__init__()
         self.config, self.state = config, state
         self._task = None
-        self._writing = False                # Yazım ekranı çalışıyor
+        self._writing = False                # Yazım ya da Gözden Geçirme çalışıyor
         lay = QVBoxLayout(self)
         lay.addWidget(PageHeader("Çıktı", "Çıkarılmamış maddeler BRS başlıklarının altında dosyaya yazılır; onaylanmayanlar "
                                  "taslak olarak işaretlenir. Var olan dosyanın üzerine yazılmaz."))

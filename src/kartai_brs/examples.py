@@ -59,12 +59,13 @@ def _field(header) -> str | None:
         return "info"
     if words & {"arayuz", "arabirim", "interface"}:
         return "interface"
-    if words & {"bolum", "section", "baslik"}:
+    if words & {"bolum", "section", "baslik", "siniflandirma"}:
         return "section"
     return None
 
 
-def read_examples(path: str | Path) -> ExampleSheet:
+def load_sheets(path: str | Path) -> list[list[list]]:
+    """Dosyadaki bütün sayfaların satırları."""
     path = Path(path)
     if path.suffix.lower() not in (".xlsx", ".xlsm"):
         raise ExampleSheetError("Örnek listesi .xlsx olmalı (eski .xls dosyasını Excel'de .xlsx olarak kaydedin).")
@@ -75,7 +76,11 @@ def read_examples(path: str | Path) -> ExampleSheet:
         book.close()
     except Exception as exc:  # noqa: BLE001 - bozuk dosya, açık dosya, izin…
         raise ExampleSheetError(f"Dosya okunamadı: {exc}") from exc
-    for rows in sheets:
+    return sheets
+
+
+def read_examples(path: str | Path) -> ExampleSheet:
+    for rows in load_sheets(path):
         for i, row in enumerate(rows[:15]):
             cols: dict[str, int] = {}
             for c, value in enumerate(row):
@@ -88,6 +93,11 @@ def read_examples(path: str | Path) -> ExampleSheet:
 
 
 _EMPTY = {"-", "–", "—"}           # "örnek yok" anlamında yazılan çizgi
+
+
+def clean_cell(value) -> str:
+    text = str(value).strip() if value is not None else ""
+    return "" if text in _EMPTY else text
 
 
 def _rows(ws) -> list[list]:
@@ -110,9 +120,7 @@ def _collect(rows, cols, first_row) -> ExampleSheet:
     for n, row in enumerate(rows, first_row):
         def cell(name):
             c = cols.get(name)
-            v = row[c] if c is not None and c < len(row) else None
-            text = str(v).strip() if v is not None else ""
-            return "" if text in _EMPTY else text
+            return clean_cell(row[c] if c is not None and c < len(row) else None)
         own, own_interface = (" ".join(cell(x).split()) for x in ("section", "interface"))
         if own_interface and not own:
             section = own = own_interface                # arayüzü yazılı, bölümü boş: üstteki bölüm sürmesin

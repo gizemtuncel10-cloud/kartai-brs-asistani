@@ -30,7 +30,12 @@ def server():
             srv.keys.add(self.headers["authorization"])
             srv.gate.wait(20)
             try:
-                text = FakeClient(None, None).chat(body["messages"]).content
+                system, payload = body["messages"][0]["content"], json.loads(body["messages"][1]["content"])
+                if "reviewing an existing" in system:
+                    from test_reviewer import answers
+                    text = json.dumps(answers(system, payload))
+                else:
+                    text = FakeClient(None, None).chat(body["messages"]).content
             except (ValueError, IndexError):
                 text = '{"ok": true}'
             chunk = {"model": "m", "choices": [{"delta": {"content": text}, "message": {"content": text}, "finish_reason": "stop"}]}
@@ -66,6 +71,12 @@ def files(tmp_path, board_doc):
         wb.active.append(r)
     wb.save(tmp_path / "örnek liste.xlsx")
     wb.save(tmp_path / "eski_brs.xlsx")
+    wb = Workbook()
+    for r in (["Sınıflandırma", "Kötü Örnek", "İyi Örnek", "BRS Check Requirement", "BRS Check Design"],
+              ["Power", "should", "The board shall accept 12 V.", "* Tolerans", "* Gerilim uyumlu mu"]):
+        wb.active.append(r)
+    wb.save(tmp_path / "kontrol.xlsx")
+    (tmp_path / "eski brs.html").write_text("<h2>2.2 Power</h2><p>[A-1] The board shall accept 12V_IN as 12 V on J2.</p>", encoding="utf-8")
     return tmp_path
 
 
@@ -252,6 +263,35 @@ def test_every_button_and_file_dialog(server, files, monkeypatch):
         click(op.open_button)
         assert opened == [out]
 
+        # 7. Gözden geçirme
+        click(w.next_button)
+        cp = w.check_page
+        assert "kontrol kuralları" in cp.status.text() and not cp.start_button.isEnabled()
+        dialog(cp.brs.button, choose(files / "eski brs.html"))
+        assert "1 madde, 1 bölüm" in cp.brs.status.text() and cp.table.item(0, 0).text() == "A-1"
+        dialog(cp.rules.button, choose(files / "kontrol.xlsx"))
+        assert "1 kural: 1 yazım kontrolü, 1 tasarım" in cp.rules.status.text()
+        click(cp.quick)
+        wait(lambda: not cp.running)
+        assert "Yalnız kod kontrolü" in cp.status.text()
+        click(cp.design)
+        click(cp.design)
+        click(cp.fresh)
+        server.gate.clear()
+        click(cp.start_button)
+        assert cp.running and not wp.write.isEnabled() and not ip.analysis.button.isEnabled()
+        click(cp.stop_button)
+        server.gate.set()
+        wait(lambda: not cp.running)
+        assert wp.write.isEnabled() and "Durduruldu" in cp.status.text()
+        click(cp.start_button)
+        wait(lambda: not cp.running)
+        assert cp.status.text().startswith("1 madde:") and cp.result.items[0].checked, cp.status.text()
+        dialog(cp.save, choose(out))
+        assert "Rapor yazıldı" in cp.status.text() and len(list(out.glob("*Gozden*"))) == 1
+        cp.source.setCurrentIndex(cp.source.findData("app"))
+        assert cp.table.rowCount() == sum(1 for q in w.state.requirements if q.kind == "Requirement" and not q.table)
+        click(w.back_button)
         click(w.back_button)
         assert w.stack.currentWidget() is rp
         click(w.theme_button)

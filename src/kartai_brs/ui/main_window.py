@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..config import AppConfig
 from . import theme, wheel_guard
+from .pages.check_page import CheckPage
 from .pages.input_page import InputPage
 from .pages.outline_page import OutlinePage
 from .pages.output_page import OutputPage
@@ -19,7 +20,7 @@ from .pages.write_page import WritePage
 from .state import AppState
 from .workers import shutdown
 
-STEP_TITLES = ["1. Ayarlar", "2. Girdi", "3. Başlıklar", "4. Yazım", "5. İnceleme", "6. Çıktı"]
+STEP_TITLES = ["1. Ayarlar", "2. Girdi", "3. Başlıklar", "4. Yazım", "5. İnceleme", "6. Çıktı", "7. Gözden Geçirme"]
 APP_NAME = "KartAI"
 APP_SUBTITLE = "BRS Asistanı"
 APP_TITLE = f"{APP_NAME} {APP_SUBTITLE}"
@@ -42,9 +43,10 @@ class MainWindow(QMainWindow):
         self.write_page = WritePage(config, self.state)
         self.review_page = ReviewPage(self.state)
         self.output_page = OutputPage(config, self.state)
+        self.check_page = CheckPage(config, self.state)
         self.input_page = InputPage(config, self.state)
         self.pages = [self.settings_page, self.input_page, self.outline_page, self.write_page, self.review_page,
-                      self.output_page]
+                      self.output_page, self.check_page]
 
         self.step_list = QListWidget()
         self.step_list.setObjectName("stepList")
@@ -84,6 +86,7 @@ class MainWindow(QMainWindow):
 
         self.step_list.currentRowChanged.connect(self._on_step_changed)
         self.settings_page.config_saved.connect(self.write_page.refresh)
+        self.settings_page.config_saved.connect(self.check_page.refresh)
         self.state.save_failed.connect(lambda m: self.statusBar().showMessage(m, 10000))
         self.step_list.setCurrentRow(0)
         self.statusBar().showMessage("Hazır. Veri yalnız Ayarlar'da girdiğiniz sunucuya gönderilir.")
@@ -166,6 +169,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt adı
         self.write_page.stop()
+        self.check_page.stop()
         self.state.flush()
         shutdown()
         super().closeEvent(event)

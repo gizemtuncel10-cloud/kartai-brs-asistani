@@ -382,6 +382,65 @@ def _write_new(folder: Path, stem: str, suffix: str, data: bytes) -> Path:
             n += 1
 
 
+def review_bytes(result, source: str) -> bytes:
+    """Gözden geçirme raporu: her bulgu bir satır. İncelenen BRS'nin kendisi değişmez."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    from .reviewer import SEVERITY
+    colors = {"Hata": "F8CBAD", "Uyarı": "FFE699", "Bilgi": "DDEBF7", "Uygun": "E2EFDA"}
+    book = Workbook()
+
+    def sheet(ws, title: str, head: list[str], widths: list[int], rows: list[list[str]], color_at: int) -> None:
+        ws.title = title
+        for r, row in enumerate([head, *rows], 1):
+            for c, value in enumerate(row, 1):
+                cell = ws.cell(r, c)
+                cell.value = clean(value) or None
+                if cell.value is not None:
+                    cell.data_type = "s"
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
+                if r == 1:
+                    cell.font, cell.fill = Font(name="Calibri", size=11, bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3864")
+                elif c == color_at and value in colors:
+                    cell.fill = PatternFill("solid", fgColor=colors[value])
+        for c, width in enumerate(widths, 1):
+            ws.column_dimensions[get_column_letter(c)].width = width
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(head))}{len(rows) + 1}"
+    rows = []
+    for r in result.items:
+        base = [r.item.id, r.item.section, r.item.text]
+        for n, f in enumerate(r.findings):
+            rows.append([*base, SEVERITY[f.severity], f.kind, f.problem, f.rule[1:], result.topics.get(f.rule, ""), f.basis,
+                         r.suggestion if n == 0 else ""])
+        if not r.findings:
+            rows.append([*base, "Uygun" if r.checked else "Yalnız kod kontrolü", "", "", "", "", "", r.suggestion])
+    sheet(book.active, "Maddeler", ["Madde No", "Bölüm", "Madde", "Sonuç", "Tür", "Bulgu", "Kural satırı", "Kural konusu", "Dayanak", "Önerilen metin"],
+          [13, 24, 60, 11, 10, 55, 9, 24, 22, 60], rows, 4)
+    sheet(book.create_sheet(), "Belge", ["Sonuç", "Bulgu", "Kural satırı", "Dayanak"], [11, 110, 12, 40],
+          [[SEVERITY[f.severity], f.problem, f.rule[1:], f.basis] for f in result.document], 1)
+    count = {s: sum(1 for r in result.items if r.severity == s) for s in SEVERITY}
+    sheet(book.create_sheet(), "Özet", ["Konu", "Değer"], [40, 60], [
+        ["Gözden geçirilen BRS", source], ["Madde", str(len(result.items))], ["Hata bulunan madde", str(count["error"])],
+        ["Yalnız uyarı bulunan madde", str(count["warning"])], ["Bulgusuz ya da yalnız bilgi", str(len(result.items) - count["error"] - count["warning"])],
+        ["Modelle kontrol edilen madde", str(sum(1 for r in result.items if r.checked))],
+        ["Tasarımla uyuşmayan madde", str(sum(1 for r in result.items if r.design == "mismatch"))],
+        ["Tamamlanmayan iş", "\n".join(result.failures) or "Yok"]], 0)
+    out = BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def export_review(result, source: str, folder: str | Path, now: datetime | None = None) -> Path:
+    folder = Path(folder)
+    if not folder.is_dir():
+        raise FileNotFoundError(f"Çıktı klasörü bulunamadı: {folder}")
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", source).strip(" .")[:80] or "BRS"
+    return _write_new(folder, f"{name}_Gozden_Gecirme_{now or datetime.now():%Y-%m-%d_%H%M}", ".xlsx", review_bytes(result, source))
+
+
 def export(doc: Document, folder: str | Path, excel: bool, word: bool, now: datetime | None = None,
            cancelled: Callable[[], bool] = lambda: False) -> list[Path]:
     """Seçilen biçimleri yazar. İkisi de bellekte hazırlanır; biri üretilemezse hiçbiri yazılmaz."""
