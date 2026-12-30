@@ -1,6 +1,6 @@
 """Modele giden istemler. Talimatlar İngilizce; BRS metni seçilen dilde, açıklamalar Türkçe istenir."""
 
-PROMPT_VERSION = 3
+PROMPT_VERSION = 4
 
 ROLE = ("You are a senior electronics systems engineer writing the Board Requirements Specification (BRS) of one "
         "circuit board. All board data was extracted from the netlist and datasheets by code: connections, connector "
@@ -53,8 +53,8 @@ WRITING
   current drawn by the ... converter".
   Always state the tolerance of a voltage (TBD when unknown), even when the guidance mentions only the voltage level.
 - Datasheet values belong to the part, requirements to the board connector. "input_limits" lists the voltage ratings of every
-  part on an input rail: a withstand or operating range must hold for all of them, so use the narrowest one and write TBD when
-  a part has no rating (also for reverse voltage). When "resistors" shows a series resistor between a connector and the part,
+  part on an input rail: a withstand or operating range must hold for all of them, so use the narrowest known rating and name the
+  parts without a rating in "note". Write TBD only when no part on the rail has the rating. When "resistors" shows a series resistor between a connector and the part,
   the part's input threshold does not apply at the connector: write TBD and explain it in "note".
 - An operating range must stay inside the protection thresholds including their tolerance; write TBD when it is not known.
 - State one action, not alternatives ("limit or disable"). Describe LED patterns, interrupt sources and other behaviour only
@@ -63,8 +63,10 @@ WRITING
 - Name signals by their net names (without a leading "/"). Do not use block ids or part reference designators as the
   subject of the sentence; connectors may be named.
 - Avoid vague words (adequate, sufficient, appropriate, should, approximately).
-- "basis": existing PART, PART.PIN or net names the requirement relies on. "note": one Turkish sentence saying where the
-  values come from and what the reviewer must complete."""
+- "basis": existing PART, PART.PIN or net names the requirement relies on. "note": one or two short Turkish sentences saying where the
+  values come from and, for every TBD, why it is TBD: either which datasheet value of which part is missing in the data, or that
+  it is a system-level decision (supply tolerance, durations, ambient temperature, inrush and power budget usually are).
+- Do not mention functions the board does not have (e.g. "all communication interfaces" on a board without any)."""
 
 WRITE_RULES = ROLE + """
 

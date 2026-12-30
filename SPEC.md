@@ -38,6 +38,10 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 - Kart seviyesi denetimler (`limits.py`): dayanım maddesi hattaki bütün parçaların gerilim sınırına uymalı; konnektörle entegre
   arasında seri direnç varsa giriş eşiği, dönüştürücü başka dönüştürücüyü de besliyorsa akım, verisi olmayan LED/kesme davranışı ve
   aynı başlıktaki benzer madde işaretlenir. Hiçbir maddede geçmeyen konnektör hatları Yazım ekranında ve Günlük'te listelenir.
+- Datasheet yazımı değişebilir: eşik "UV eşik", "VUV(th)", "Undervoltage…", gerilim sınırı "Absolute Maximum > VCC", "VDS" gibi
+  adlardan da tanınır; başka pinin sınırı alınmaz. Bölücü ray listesinde olmayan MOSFET arkası nette de hesaplanır. Analizde
+  nominal gerilim yoksa regülatör hesabından, o da yoksa net adından (5VDC_PRI → 5 V) alınır ve onaya sunulur.
+- Her TBD'nin nedeni maddenin notunda durur: datasheet'te eksik değer ya da sistem kararı (gerçek kart denemesinden, 2026-12-30).
 - JTAG/debug konnektöründeki ve LED'li RJ45'teki besleme pini çıkış sayılmaz; yük akımı yazılmaz.
 - Kuralı olmayan fonksiyonel başlıklar kart verisinden genel kalıpla yazılır ve işaretlenir. Kuralı olan başlıkta da kuralların
   değinmediği işlevler (enable, kesme, uyarı hattı…) aynı yolla sorulur; yalnız güç başlıkları bunun dışındadır. 1.1, 1.2, 3.1 metinleri ve 1.4

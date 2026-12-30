@@ -14,6 +14,13 @@ SERIES_MAX_OHM = 1_000               # konnektörle arasında bu kadar seri dire
 _SHORT_PREFIX = re.compile(r"^(FB|IND|L|F)\d")
 _SHORT_TYPE = ("ferrit", "inductor", "bobin", "bead", "fuse", "sigorta")
 _THRESHOLD = ("esik", "threshold", "referans", "reference")
+# Pin adı ile datasheet'teki yazımı farklı olabilir: UV pini, "Undervoltage comparator threshold", "VUV(th)"
+_PIN_WORDS = (("uv", r"uv|under[- ]?volt|dusuk gerilim"), ("ov", r"(?<![a-z])v?ov(?!er)|ovlo|over[- ]?volt|asiri gerilim"),
+              ("en", r"\b(en|enable|etkinlestirme|run|shdn|shutdown)\b"), ("run", r"\b(run|en|enable)\b"), ("shdn", r"shdn|shutdown|kapatma"),
+              ("fb", r"\b(v?fb|v?ref|feedback|geri besleme|reference|referans)\b"), ("adj", r"\b(adj|ref|reference|referans)\b"))
+_NOT_THRESHOLD = re.compile(r"hister|hyster|delay|gecikme|sure|akim|current|mutlak|absolute|clamp|cikis|output|sicaklik|dogruluk|accuracy|aralig|aralik|range|giris gerilimi|input voltage")
+_NAME_VOLT = re.compile(r"(?:^|[+_/])(?:(\d+)V(\d+)|(\d+(?:P\d+)?)V)(?![0-9A-Z]*OLT)", re.I)
+_SUPPLY_PIN = re.compile(r"^(VCC|VIN|VDD|VS|V\+|IN|SOURCE|SRC|OUT|VOUT|SENSE|SNS)", re.I)
 _SENSE = ("sense", "algilama", "current limit", "akim sinir", "overcurrent", "asiri akim", "limit threshold")
 
 
@@ -33,6 +40,22 @@ def flat(value, prefix: str = "") -> dict[str, str]:
         out[prefix] = str(value)
     return {k: v for k, v in out.items() if v and not re.match(
         r"(datasheet.?te (bulunmuyor|belirtilmemi)|uygulanmaz|gecerli degil|n/?a$)", fold(v))}
+
+
+def _pin_pattern(name: str) -> re.Pattern | None:
+    base = re.sub(r"[^a-z]", "", fold(name))
+    for key, words in _PIN_WORDS:
+        if base.startswith(key) or key in ("uv", "ov") and base.endswith(key):
+            return re.compile(words)
+    return None
+
+
+def voltage_from_name(net: str) -> float | None:
+    """"3V3" -> 3.3, "28VDC_2" -> 28, "5VDC_PRI" -> 5. Yalnız analizde nominal gerilim yoksa kullanılır."""
+    m = _NAME_VOLT.search(net)
+    if not m:
+        return None
+    return float(f"{m.group(1)}.{m.group(2)}") if m.group(1) else float(m.group(3).upper().replace("P", "."))
 
 
 class BoardFacts:
@@ -121,8 +144,17 @@ class BoardFacts:
         return out
 
     # --- hesaplar ----------------------------------------------------------
+    def _is_source(self, net: str) -> bool:
+        """Ray listesinde olmayan ama besleme taşıyan net: MOSFET/diyot ya da entegrenin besleme pini bağlı."""
+        return any(self.parts[r].get("category") == "discrete" or self.parts[r].get("category") == "ic" and any(
+            str(p.get("pin")) == pin and _SUPPLY_PIN.match(str(p.get("datasheet_name") or "")) for p in self.parts[r].get("pins") or [])
+            for r, pin in self.net_pins.get(net, []))
+
     def _dividers(self) -> dict[str, dict]:
-        """Entegre pinine bağlı, tek raydan toprağa giden direnç bölücüler: ray gerilimi / pin gerilimi çarpanı."""
+        """Entegre pinine bağlı, tek kaynaktan toprağa giden direnç bölücüler: kaynak gerilimi / pin gerilimi çarpanı."""
+        return {**self._divider_pass(self._is_source), **self._divider_pass(lambda _n: False)}      # raya ulaşan öncelikli
+
+    def _divider_pass(self, is_source) -> dict[str, dict]:
         out = {}
         for net, members in self.net_pins.items():
             pins = [(r, p) for r, p in members if self.parts[r].get("category") == "ic"]
@@ -138,7 +170,7 @@ class BoardFacts:
                         continue
                     used.add(ref)
                     edges.append((at, other, r, ref))
-                    if other in self.rails:
+                    if other in self.rails or other != net and is_source(other):
                         tops |= {other} - self.grounds
                     elif other not in nodes:
                         nodes.add(other)
@@ -178,10 +210,15 @@ class BoardFacts:
                     f"{d['rail']} = pin gerilimi × {d['factor']:.4g}")
             texts = [str(p.get(k)) for k in ("datasheet_electrical", "datasheet_details") if p.get(k)]
             word = re.compile(rf"(?<![A-Za-z]){re.escape(name)}(?![A-Za-z])", re.I) if name else None
+            alias = _pin_pattern(name)
             texts += [f"{k}: {v}" for k, v in specs.items()
                       if word and word.search(k) and any(w in fold(k) for w in _THRESHOLD)]
-            volts = sorted({v for t in texts if any(w in fold(t) for w in _THRESHOLD)
-                            for (v, unit), _r, _a in find_quantities(t) if unit == "V" and 0 < v < 10})
+            volts = {v for t in texts if any(w in fold(t) for w in _THRESHOLD)
+                     for (v, unit), _r, _a in find_quantities(t) if unit == "V" and 0 < v < 10}
+            if alias:                                            # "VUV(th)", "Undervoltage comparator", "UV > typ"
+                volts |= {v for k, t in specs.items() if alias.search(fold(k)) and not _NOT_THRESHOLD.search(fold(k))
+                          for (v, unit), _r, _a in find_quantities(t) if unit == "V" and 0.3 <= v <= 6}
+            volts = sorted(volts)
             out.append(head + "".join(f"; eşik {fmt(v, 'V')} ise {d['rail']} = {fmt(v * d['factor'], 'V')} (hesaplanan)"
                                       for v in volts[:4]))
         for s in self.senses:
@@ -227,8 +264,15 @@ class BoardFacts:
             if reference and (makers(net) or len(reference) < len(ext)):      # debug konnektöründeki besleme pini çıkış değil, referanstır
                 ext = [p for p in ext if p not in reference]
             role = "board_input" if ext and not makers(net) else "board_output" if ext else "internal"
+            nominal, guessed = r.get("nominal_voltage"), False
+            if not isinstance(nominal, (int, float)) or not nominal:
+                nominal = next((x for t in made if isinstance(
+                    x := (self.parts.get(t["source"], {}).get("regulator_analysis") or {}).get("expected_output"), (int, float))), None)
+                if nominal is None:
+                    nominal, guessed = voltage_from_name(net), True
             out.append({
-                "net": net, "voltage": fmt(r.get("nominal_voltage"), "V") or "TBD", "role": role,
+                "net": net, "voltage": fmt(nominal, "V") or "TBD", "role": role,
+                **({"voltage_from_name": True} if guessed and nominal else {}),
                 "connector_pins": ext[:8],
                 "produced_by": [{"part": t["source"], "from_rail": t.get("input_rail"), "how": t.get("expression")}
                                 for t in made],

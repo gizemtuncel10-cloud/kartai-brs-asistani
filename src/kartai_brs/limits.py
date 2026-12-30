@@ -10,9 +10,9 @@ from .facts import BoardFacts
 from .quantity import find_quantities, fmt, known, pool_of
 from .text import fold
 
-_VOLT = re.compile(r"gerilim|voltage")
-_RATING = re.compile(r"aralig|aralik|range|calisma|operating|besleme|supply|maks|max|dayan|withstand|ters|reverse|giris gerilimi|input voltage")
-_NOT_RATING = re.compile(r"esik|threshold|cikis|output|dogruluk|accuracy|hata|error|dusum|drop|seviye|level|ortak mod|common|dalgalanma|ripple")
+_VOLT = re.compile(r"gerilim|voltage|\b(?:vcc|vin|vdd|vds|vdss|vs|v\(br\)dss|bvdss)\b|absolute|mutlak")
+_RATING = re.compile(r"absolute|mutlak|\b(?:vds|vdss|v\(br\)dss|bvdss)\b|aralig|aralik|range|calisma|operating|besleme|supply|maks|max|dayan|withstand|ters|reverse|giris gerilimi|input voltage")
+_NOT_RATING = re.compile(r"esik|threshold|cikis|output|dogruluk|accuracy|hata|error|dusum|drop|seviye|level|ortak mod|common|dalgalanma|ripple|\besd\b|gate|kapi\b|vgs")
 _REVERSE = re.compile(r"ters|reverse")
 _NEGATIVE = re.compile(r"(?<![\w.])[-−–]\s?\d+(?:[.,]\d+)?\s*V")
 _CAPACITY_NOT = re.compile(r"giris|input|kisa devre|short|limit|sinir|algilama|sense|besleme|supply|quiescent|kaynak akimi")
@@ -49,25 +49,31 @@ class Limits:
     def ratings(self, net: str) -> dict[str, dict]:
         """Hatta doğrudan bağlı entegre ve transistörler: {"max": V | None, "reverse": bool, "lines": [...]}"""
         out: dict[str, dict] = {}
-        for n in self._joined(net):
+        for n in sorted(self._joined(net)):
             for ref, _pin in self.f.net_pins.get(n, []):
                 c = self.f.parts[ref]
                 if c.get("category") not in ("ic", "discrete") or self.f.is_short(ref) or ref in out:
                     continue
-                tops, reverse, lines = [], False, []
+                tops, reverse, lines = [], None, []
+                here = {fold(str(p.get("datasheet_name") or "")) for p in c.get("pins") or [] if str(p.get("net")) in self._joined(net)}
+                others = {fold(str(p.get("datasheet_name") or "")) for p in c.get("pins") or []} - here - {""}
                 for key, value in self.f.specs(ref).items():
                     k = fold(key)
                     if not _VOLT.search(k) or not _RATING.search(k) or _NOT_RATING.search(k):
                         continue
-                    volts = [q[0] for q, _r, _a in find_quantities(value) if q[1] == "V"]
+                    words = set(re.findall(r"[a-z0-9_+]+", k))
+                    if c.get("category") == "ic" and words & others and not words & here:
+                        continue                                 # başka pinin sınırı ("Absolute Maximum > UV, OV: 6 V")
+                    volts = volts_in_order = [q[0] for q, _r, _a in find_quantities(value) if q[1] == "V"]
                     if not volts:
                         continue
                     lines.append(f"{key}: {value}")
                     if _REVERSE.search(k):
-                        reverse = True
+                        reverse = max(volts)
                     else:
                         tops.append(max(volts))
-                        reverse = reverse or bool(re.match(r"\s*[-−–±]\s?\d", value))      # "9 V - 80 V" aralığındaki çizgi eksi değildir
+                        if re.match(r"\s*[-−–±]\s?\d", value):      # "9 V - 80 V" aralığındaki çizgi eksi değildir
+                            reverse = max(reverse or 0, volts_in_order[0])
                 out[ref] = {"max": max(tops) if tops else None, "reverse": reverse, "lines": lines}
         return out
 
@@ -88,13 +94,14 @@ class Limits:
         for n in rails:                                          # "28V_IN" adındaki 28 V değer değildir
             text = re.sub(rf"(?<!\w){re.escape(n.lstrip('/'))}(?!\w)", " ", text)
         volts = [q[0] for q, _r, _at in find_quantities(text) if q[1] == "V"]
-        negative, out = bool(_NEGATIVE.search(text)), []
+        negative = [float(re.sub(r"[^\d.]", "", m.group(0).replace(",", "."))) for m in _NEGATIVE.finditer(text)]
+        volts, out = [v for v in volts if v not in negative] or volts, []
         for n in rails:
             for ref, x in sorted(self.ratings(n).items(), key=lambda i: natural(i[0])):
                 if volts and x["max"] is not None and max(volts) > x["max"] * 1.001:
                     out.append(f"{n}: {ref} allows only up to {fmt(x['max'], 'V')}")
-                if negative and x["max"] is not None and not x["reverse"] and self.f.parts[ref].get("category") == "ic":
-                    out.append(f"{n}: {ref} has no reverse voltage rating")
+                if negative and x["reverse"] and max(negative) > x["reverse"] * 1.001:
+                    out.append(f"{n}: {ref} allows reverse voltage only up to -{fmt(x['reverse'], 'V')}")
         return out
 
     # --- konnektörle entegre arasındaki seri direnç --------------------------
@@ -127,6 +134,11 @@ class Limits:
                        for r, x in self.ratings(n).items() if x["max"] is None]
             if unknown:
                 out.append(f"Gerilim dayanımı bilinmeyen parça: {', '.join(dict.fromkeys(unknown))}")
+            if _NEGATIVE.search(text):
+                bare = [r for n in self._nets_in(text) if n in self.f.rails and n not in self.f.grounds for r, x in self.ratings(n).items()
+                        if x["max"] is not None and not x["reverse"] and self.f.parts[r].get("category") == "ic"]
+                if bare:
+                    out.append(f"Ters gerilim dayanımı bilinmeyen parça: {', '.join(dict.fromkeys(bare))}")
         quantities = [q for q, _r, _a in find_quantities(text)]
         if _INPUT.search(text):
             named = {_stem(n) for n in self._nets_in(re.sub(r"\[(\d+):\d+\]", r"\1", text))} - {_stem(g) for g in self.f.grounds}

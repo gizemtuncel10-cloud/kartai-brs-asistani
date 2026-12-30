@@ -1,6 +1,6 @@
 from kartai_brs.board import Board
 from kartai_brs.export import build_document
-from kartai_brs.facts import BoardFacts
+from kartai_brs.facts import BoardFacts, voltage_from_name
 from kartai_brs.limits import Limits, near_duplicates
 from kartai_brs.outline import build_outline
 from kartai_brs.quantity import fmt
@@ -33,7 +33,8 @@ def test_board_level_limits(tmp_path):
     facts = BoardFacts(make(tmp_path))
     lim = Limits(facts)
     assert lim.withstand_problems("The board shall withstand -40 V to +80 V on 28V_IN.") == [
-        "28V_IN: U1 has no reverse voltage rating", "28V_IN: U2 allows only up to 36 V", "28V_IN: U2 has no reverse voltage rating"]
+        "28V_IN: U2 allows only up to 36 V"]
+    assert "Ters gerilim dayanımı bilinmeyen parça: U1, U2" in lim.flags("The board shall withstand -40 V to 30 V on 28V_IN.", [])
     assert not lim.withstand_problems("The board shall withstand 30 V on 28V_IN.")
     assert "Q1" in lim.flags("The board shall withstand 30 V on 28V_IN.", ["28V_IN"])[0]
     assert "R2 330 Ω" in lim.flags("The low level input voltage of IN_1 shall be 3.5 V.", ["U4"])[0]
@@ -61,3 +62,33 @@ def test_reference_documents_come_from_requirements(tmp_path):
     items = {i.caption: i.table for i in build_document("S", outline, reqs).items if i.table}
     assert items["Military Specification and Standards"][1:] == [["MIL-STD-1553B", "TBD", "BRS-001"]]
     assert items["Industry Specifications and Standards"][1:] == [["IEEE 802.3ab", "TBD", "BRS-001"], ["USB 2.0", "TBD", "BRS-002"]]
+
+
+def one_part_board(tmp_path, uv, specs, top="28V_A", nominal=28.0, **kw):
+    pins = lambda *p: [{"pin": str(i), "datasheet_name": n, "net": t} for i, (n, t) in enumerate(p, 1)]  # noqa: E731
+    return Board(tmp_path / "b.json", {"meta": {"board_name": "X"}, "blocks": [], "verified_rails": [
+        {"net": "28V_A", "type": "positive_supply", "nominal_voltage": nominal}, {"net": "GND", "type": "ground", "nominal_voltage": 0}],
+        "components": [part("J1", "connector", "28V_A", "GND"),
+                       {**part("U1", "ic"), "pins": pins(("VCC", "28V_A"), (uv, "UVN"), ("GND", "GND")), "datasheet_specs": specs, **kw},
+                       {**part("R1", "passive", top, "UVN"), "value": "124k"}, {**part("R2", "passive", "UVN", "GND"), "value": "10k"},
+                       part("Q9", "discrete", "28V_A", "G", "N5")]})
+
+
+def test_threshold_and_rating_spellings(tmp_path):
+    for uv, specs in (("UV", {"Undervoltage comparator threshold": "1.25 V"}), ("UV", {"VUV(th)": "1.25 V"}), ("UVLO", {"UVLO rising threshold": "1.25 V"}),
+                      ("UV", {"Elektriksel": {"UV": {"min": "1.22 V", "typ": "1.25 V", "max": "1.28 V"}}}), ("UV", {"UV eşik gerilimi": "1.25 V"})):
+        assert "28V_A = 16.75 V (hesaplanan)" in " ".join(BoardFacts(one_part_board(tmp_path, uv, specs)).computed("U1")), specs
+    assert "N5 = 16.75 V" in " ".join(BoardFacts(one_part_board(tmp_path, "UV", {"UV threshold": "1.25 V"}, top="N5")).computed("U1"))
+    assert "hesaplanan" not in " ".join(BoardFacts(one_part_board(tmp_path, "UV", {"UV gecikme": "2 V", "OV threshold": "1.5 V"})).computed("U1"))
+    lim = Limits(BoardFacts(one_part_board(tmp_path, "UV", {"Absolute Maximum Ratings": {"VCC": "-40 V ile 100 V", "UV, OV": "6 V"}})))
+    assert (lim.ratings("28V_A")["U1"]["max"], lim.ratings("28V_A")["U1"]["reverse"]) == (100, 40)
+    assert not lim.withstand_problems("The board shall withstand -40 V to +100 V on 28V_A.")
+    assert lim.withstand_problems("The board shall withstand -60 V to +100 V on 28V_A.") == ["28V_A: U1 allows reverse voltage only up to -40 V"]
+    assert Limits(BoardFacts(one_part_board(tmp_path, "UV", {"VDS": "80 V"}))).ratings("28V_A")["U1"]["max"] == 80
+
+
+def test_missing_nominal_voltage_comes_from_net_name(tmp_path):
+    assert [voltage_from_name(n) for n in ("28VDC_2", "5VDC_PRI", "3V3", "+12V_IN", "1V8_IO", "VIN", "28VDC_12V_UV", "GND")] == [
+        28, 5, 3.3, 12, 1.8, None, 28, None]
+    rail = BoardFacts(one_part_board(tmp_path, "UV", {}, nominal=None)).rail_facts()[0]
+    assert rail["voltage"] == "28 V" and rail["voltage_from_name"]

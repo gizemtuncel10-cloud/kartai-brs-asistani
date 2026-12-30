@@ -186,11 +186,14 @@ class InputPage(QWidget):
             if scan.missing:
                 more = f" (+{len(scan.missing) - 8})" if len(scan.missing) > 8 else ""
                 text += ". Datasheet'i olmayan: " + ", ".join(scan.missing[:8]) + more
+            empty = [m for m, d in scan.matched.items() if not d.specs]
+            if empty:
+                text += f". Teknik özellik bölümü okunamayan: {', '.join(empty[:5])}" + (f" (+{len(empty) - 5})" if len(empty) > 5 else "")
             if scan.review:
                 text += ". Kontrol edin: " + ", ".join(scan.review[:5]) + (f" (+{len(scan.review) - 5})" if len(scan.review) > 5 else "")
             if scan.errors:
                 text += f". Okunamayan dosya: {len(scan.errors)}"
-            set_status(self.sheets.status, text, None if scan.missing or scan.errors or scan.review else True)
+            set_status(self.sheets.status, text, None if scan.missing or scan.errors or scan.review or empty else True)
         self.state.inputs_changed.emit()
 
     def load_examples(self, path: str) -> None:

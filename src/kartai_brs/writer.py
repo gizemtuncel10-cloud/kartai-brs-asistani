@@ -600,6 +600,9 @@ class Writer:
                 flags.append("Değer dirençlerden hesaplandı, onaylayın")
                 if not re.search(r"±|\+/-|TBD|toleran", text, re.I):
                     flags.append("Eşiğin toleransı yazılmamış")
+            named = {q for r in data["rails"] if r.get("voltage_from_name") for q in pool_of(str(r["voltage"]))}
+            if any(known(q, named) and not known(q, specs) for q in quantities):
+                flags.append("Gerilim hattın adından alındı (analizde yok), onaylayın")
             flags += self.limits.flags(text, basis)
             if self.example_counts & {int(n) for n in _COUNT.findall(text)}:
                 flags.append("Adet örnektekiyle aynı, kontrol edin")
@@ -687,7 +690,7 @@ class Writer:
 
 
 _TR = (("ambiguous alternative:", "iki anlamlı eylem:"), ("allows only up to", "en fazla şu gerilime dayanıyor:"),
-       ("has no reverse voltage rating", "için ters gerilim verisi yok"), ("placeholder left:", "yer tutucu kaldı:"), ("vague word:", "belirsiz ifade:"), ("is not on the board", "kartta yok"),
+       ("allows reverse voltage only up to", "ters gerilimde en fazla şuna dayanıyor:"), ("placeholder left:", "yer tutucu kaldı:"), ("vague word:", "belirsiz ifade:"), ("is not on the board", "kartta yok"),
        ("is copied from the example; use this board's name", "örnekteki ad"), ("Turkish text in an English requirement", "Türkçe metin kalmış"),
        ("text is identical to a bad example", "kötü örnekle aynı"), ('no "shall"', '"shall" yok'),
        ('no "-malıdır/-melidir"', '"-malıdır" yok'),
