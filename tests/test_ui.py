@@ -114,6 +114,8 @@ class FakeClient:
                            for r in payload["rules"]]}
         elif "for the given rules" in system:
             a = {"requirements": [{"rule": "R2", "text": "The board shall accept 12 V ± TBD on J2.", "basis": ["J2.1"]}]}
+        elif "still contain TBD" in system:
+            a = {"requirements": [{"id": r["id"], "text": r["text"], "open": [{"what": "tolerans", "why": "system"}]} for r in payload["requirements"]]}
         elif "introductory" in system:
             a = {"purpose": "P", "scope": "S", "architecture": "A"}
         else:

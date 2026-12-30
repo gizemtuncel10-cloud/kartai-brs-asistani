@@ -31,7 +31,11 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 - Yer: Excel'deki bölüm bir BRS başlığıysa orası; konnektörden giren güç 2.2; kalanı devrenin bloğunun bulunduğu 3.x başlığı.
 - Dış konnektöre çıkan rayda gerilim + tolerans + akım, çıkmayanda gerilim + tolerans yazılır. Konnektöre ulaşma kodla bulunur
   (ferrit, bobin, sigorta, 0 Ω ve en fazla 1 kΩ seri dirençten geçilir).
-- Süreler ve verisi olmayan değerler TBD yazılır, "TBD değeri tamamlayın" işaretiyle gelir.
+- TBD en aza indirilir (kullanıcı kararı, 2026-12-30). Datasheet'in tamamı (özellikler, pinler, notlar) kullanılır. Kod, eşiklerin
+  toleranslı değerini, girişin çalışma aralığını, akım ve güç üst sınırını, ortak ortam sıcaklığını (4. bölüm) hesaplar (`derive.py`).
+  Yazımdan sonra TBD kalan maddeler için arama turu yapılır: her doldurulan değerin kaynağı kodla denetlenir ve onaya sunulur; verisi
+  olmayan isteğe bağlı koşul cümleden çıkarılıp notta söylenir. Kalan TBD'nin nedeni (sistem kararı / datasheet'te yok) işarette
+  yazar. Değer uydurulmaz.
 - Hesap kodda: gerilim bölücüden koruma/etkinleştirme seviyesi, akım algılama direncinden akım sınırı ("hesaplandı, onaylayın").
 - Denetim: birimli her sayı verilen kart verisinde olmalı; örnekten kopyalanan değer, kalan yer tutucu, belirsiz ifade, kartta
   olmayan parça ya da sinyal aralığı (`AD_[0:5]`), örnekteki kart/konnektör adı, İngilizce maddede Türkçe metin düzeltme turuna gider (en fazla 3), düzelmezse maddede "Düzeltin: …" işareti kalır, metin değiştirilmez.
@@ -90,4 +94,4 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 
 ## Durum
 - Hazır: ayarlar, girdi, başlıklar, kart tabloları, modelle yazım, inceleme, taslağın saklanması, Excel ve Word çıktısı, gözden geçirme.
-- Sırada: örnek BRS'nin okunması; 4. bölümde ortak sıcaklık aralığı.
+- Sırada: örnek BRS'nin okunması.

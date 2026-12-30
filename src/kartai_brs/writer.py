@@ -21,6 +21,7 @@ from pathlib import Path
 from . import prompts
 from .board import Board, natural
 from .examples import Example, ExampleSheet, fold
+from .derive import Derived
 from .diagram import block_interface, interface_name
 from .facts import BoardFacts
 from .limits import Limits, near_duplicates
@@ -33,6 +34,9 @@ from .requirements import Requirement, interface_requirements
 INPUT_RATIO = 0.55
 RULES_PER_MATCH = 8
 RULES_PER_WRITE = 5
+FILL_BATCH = 4
+TBD_FLAG = "TBD değeri tamamlayın"
+WHY = {"system": "sistem kararı", "datasheet": "datasheet'te bulunamadı"}
 RETRY_WAITS = (20, 60)
 FATAL = {401, 403, 404}
 POWER_SECTION = "2.2"
@@ -78,6 +82,7 @@ class WriteResult:
     failures: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     cancelled: bool = False
+    tbd: int = 0                         # TBD kalan madde sayısı
     uncovered: int = 0                   # hiçbir maddede geçmeyen konnektör hattı sayısı
 
 
@@ -107,6 +112,8 @@ class Writer:
         self.board, self.outline, self.client, self.lang = board, outline, client, lang
         self.facts = BoardFacts(board, datasheets)
         self.limits = Limits(self.facts)
+        self.derived = Derived(self.facts, self.limits)
+        self.input_data = self.derived.inputs()
         self.sheet = sheet
         examples = sheet.examples if sheet else []
         self.rules = [Rule(f"R{e.row}", e) for e in examples if not is_general(e)]
@@ -134,6 +141,8 @@ class Writer:
             jobs = self._write_jobs()
             self._run_jobs(jobs)
             self._run_jobs(self._general_jobs() + [self._document_job()])
+            self._add_environment()
+            self._run_jobs(self._fill_jobs())
             self._run_jobs([self._acronym_job()])
         except Cancelled:
             self.result.cancelled = True
@@ -241,7 +250,7 @@ class Writer:
                                     + (f", konnektör {', '.join(ext[:3])}" if ext else ", konnektöre çıkmıyor"))
         out = {"board": self.board.name, "blocks": blocks, "rails": f.rail_facts(),
                "external_nets": {n: v[:3] for n, v in sorted(f.external.items(), key=lambda x: natural(x[0]))},
-               "control_pins": controls,
+               "control_pins": controls, "input_data": self.input_data,
                "computed": [line for ref in f.parts for line in f.computed(ref)]}
         if level >= 3:
             out["external_nets"] = {n: v[:1] for n, v in out["external_nets"].items() if "$" not in n}
@@ -438,9 +447,10 @@ class Writer:
         def pin_line(p):
             ext = f.external.get(str(p.get("net")))
             return " | ".join(str(x) for x in (
-                p.get("pin"), p.get("datasheet_name"), p.get("net"),
+                p.get("pin"), f.pin_name(ref, p), p.get("net"),
                 (p.get("effective_function") or p.get("datasheet_function")) if level < 2 else None,
                 p.get("board_connection") if level < 2 and p.get("net") not in f.rails else None,
+                "; ".join(f._pin_texts(ref, p))[:300] if level == 0 else None,
                 f"konnektör: {', '.join(ext[:3])}" if ext else None) if x)
         if level < 3:
             out["computed"] = f.computed(ref)
@@ -448,6 +458,8 @@ class Writer:
             out["pins"] = [pin_line(p) for p in pins]
         if level == 0:
             ds = f.datasheets.get(str(c.get("mpn")))
+            out["datasheet"] = {k: v[:400] for k, v in f.sheet(ref).items() if k not in out["specs"] and not k.startswith("Pin ")
+                                and re.search(r"\d", v)} if c.get("category") != "passive" else None
             out["purpose"] = str((ds.purpose if ds else None) or c.get("datasheet_purpose") or "")[:1500]
             out["expected_operation"] = c.get("expected_operation")
             out["circuit"] = [{k: x.get(k) for k in ("configuration", "gain", "gain_unit", "gain_expression")}
@@ -474,7 +486,7 @@ class Writer:
         others = [str(c) for b in self.board.blocks if str(b.get("block_id")) in blocks for c in b.get("components") or []
                   if f.parts.get(str(c), {}).get("category") in ("ic", "discrete") and str(c) not in direct]
         limits = {n: x for n, x in self.limits.input_limits().items() if n in nets or level < 2}
-        return {"board": self.board.name, "input_limits": limits, "connected_parts": self._neighbours(blocks, level),
+        return {"board": self.board.name, "input_limits": limits, "input_data": self.input_data, "connected_parts": self._neighbours(blocks, level),
                 "blocks": [{k: b.get(k) for k in ("block_id", "name", "function", "summary", "signal_flow")}
                            for b in self.board.blocks if str(b.get("block_id")) in blocks],
                 "rails": rails, "parts": [self._part(p, level) for p in direct],
@@ -579,9 +591,6 @@ class Writer:
 
     def _collect(self, section: Section, answer: dict, pool, data: dict, rules: dict[str, Rule]) -> None:
         have = {fold(r.text) for r in self.result.requirements}
-        computed = pool_of(" ".join(line for p in data["parts"] for line in p.get("computed", []) if "hesaplanan" in line))
-        specs = pool_of(" ".join(str(v) for p in data["parts"] for v in (p.get("specs") or {}).values()))
-        capacity = pool_of(" ".join(self.limits.capacity(p["ref"]) for p in data["parts"]))
         for x in answer.get("requirements") or []:
             text = " ".join(str(x.get("text") or "").split()) if isinstance(x, dict) else ""
             if not text or fold(text) in have:
@@ -589,32 +598,157 @@ class Writer:
             have.add(fold(text))
             rule = rules.get(str(x.get("rule")))
             basis = [str(b) for b in x.get("basis") or [] if self.facts.exists(str(b))]
-            flags = [] if rule else [GENERAL_FLAG]
-            if "TBD" in text:
-                flags.append("TBD değeri tamamlayın")
-            quantities = [q for q, _r, _a in find_quantities(text)]
-            if self.limits.states_load(text) and any(q[1] == "A" and known(q, capacity) and not known(q, computed) for q in quantities):
-                flags.append("Akım datasheet kapasitesinden türetildi, onaylayın")
-            rails = {q for r in data["rails"] for q in pool_of(str(r["voltage"]))}
-            if any(known(q, computed) and not known(q, specs | rails) for q in quantities):
-                flags.append("Değer dirençlerden hesaplandı, onaylayın")
-                if not re.search(r"±|\+/-|TBD|toleran", text, re.I):
-                    flags.append("Eşiğin toleransı yazılmamış")
-            named = {q for r in data["rails"] if r.get("voltage_from_name") for q in pool_of(str(r["voltage"]))}
-            if any(known(q, named) and not known(q, specs) for q in quantities):
-                flags.append("Gerilim hattın adından alındı (analizde yok), onaylayın")
-            flags += self.limits.flags(text, basis)
-            if self.example_counts & {int(n) for n in _COUNT.findall(text)}:
-                flags.append("Adet örnektekiyle aynı, kontrol edin")
-            left = self.problems(text, pool)
-            if left:
-                flags.append("Düzeltin: " + "; ".join(_tr(p) for p in left))
-            if not basis:
-                flags.append("Kartta dayanağı gösterilemedi")
+            flags = [*([] if rule else [GENERAL_FLAG]), *self._flags(text, basis, data, pool)]
             note = str(x.get("note") or "").strip()
             self.result.requirements.append(Requirement(
                 section.title, text, basis=", ".join(basis) + (f" — {note}" if note else ""), flag="; ".join(flags),
                 rule=rule.id if rule else ""))
+
+    def _flags(self, text: str, basis: list[str], data: dict, pool) -> list[str]:
+        """Kullanıcının bakması gereken nedenler."""
+        computed = pool_of(" ".join(line for p in data["parts"] for line in p.get("computed", []) if "hesaplanan" in line)
+                           + " ".join(line for lines in self.input_data.values() for line in lines))
+        specs = pool_of(" ".join(str(v) for p in data["parts"] for v in (p.get("specs") or {}).values()))
+        capacity = pool_of(" ".join(self.limits.capacity(p["ref"]) for p in data["parts"]))
+        flags = [TBD_FLAG] if "TBD" in text else []
+        quantities = [q for q, _r, _a in find_quantities(text)]
+        if self.limits.states_load(text) and any(q[1] == "A" and known(q, capacity) and not known(q, computed) for q in quantities):
+            flags.append("Akım datasheet kapasitesinden türetildi, onaylayın")
+        rails = {q for r in data["rails"] for q in pool_of(str(r["voltage"]))}
+        if any(known(q, computed) and not known(q, specs | rails) for q in quantities):
+            flags.append("Değer karttan hesaplandı, onaylayın")
+            if not re.search(r"±|\+/-|TBD|toleran", text, re.I):
+                flags.append("Eşiğin toleransı yazılmamış")
+        named = {q for r in data["rails"] if r.get("voltage_from_name") for q in pool_of(str(r["voltage"]))}
+        if any(known(q, named) and not known(q, specs) for q in quantities):
+            flags.append("Gerilim hattın adından alındı (analizde yok), onaylayın")
+        flags += self.limits.flags(text, basis)
+        if self.example_counts & {int(n) for n in _COUNT.findall(text)}:
+            flags.append("Adet örnektekiyle aynı, kontrol edin")
+        left = self.problems(text, pool)
+        if left:
+            flags.append("Düzeltin: " + "; ".join(_tr(p) for p in left))
+        if not basis:
+            flags.append("Kartta dayanağı gösterilemedi")
+        return flags
+
+    # --- 2c. TBD arama turu ----------------------------------------------------
+    def _fill_jobs(self) -> list[_Job]:
+        """TBD kalan maddeler, ilgili parçaların bütün datasheet bilgisiyle yeniden sorulur."""
+        groups: dict[str, list[Requirement]] = {}
+        for q in self.result.requirements:
+            if q.kind == "Requirement" and not q.table and "TBD" in q.text:
+                groups.setdefault(q.section, []).append(q)
+
+        def job(part: list[Requirement]) -> _Job:
+            half = len(part) // 2
+            return _Job(f"TBD arama: {part[0].section}" + (f" ({len(part)} madde)" if len(part) > 1 else ""), lambda: self._fill(part),
+                        lambda: [job(part[:half]), job(part[half:])] if half else [])
+        return [job(g[i:i + FILL_BATCH]) for g in groups.values() for i in range(0, len(g), FILL_BATCH)]
+
+    def _evidence(self, refs: list[str], extra) -> dict[str, dict[str, str]]:
+        """Parçaların datasheet bilgisi; sığmazsa önce sayı içermeyen, sonra uzun satırlar kısalır."""
+        full = {r: self.facts.sheet(r) for r in refs}
+        for keep in (lambda v: v[:1500], lambda v: v[:500] if re.search(r"\d", v) else "", lambda v: v[:160] if find_quantities(v) else ""):
+            out = {r: x for r, lines in full.items() if (x := {k: t for k, v in lines.items() if (t := keep(v))})}
+            if self._fits([out, extra]):
+                return out
+        while out and not self._fits([out, extra]):
+            out.popitem()
+        return out
+
+    def _fill(self, part: list[Requirement]) -> None:
+        f = self.facts
+        section = next(s for s in self.outline if s.title == part[0].section)
+        names = [b for q in part for b in q.basis.split(" — ")[0].split(", ") if b]
+        for q in part:
+            names += [n for n in self.limits._nets_in(q.text) if n not in f.grounds]
+        names = list(dict.fromkeys(names))
+        nets = {n if n in f.nets else f"/{n}" for n in names} & f.nets
+        joined = {m for n in nets for m in (self.limits._joined(n) if n in f.rails else {n})}
+        refs = [r for r in (n if n in f.parts else n.rpartition(".")[0] for n in names) if r in f.parts]
+        refs += [r for n in sorted(joined) for r, _p in f.net_pins.get(n, []) if len(f.net_pins[n]) <= 40 or f.parts[r].get("block_id") in section.block_ids]
+        refs += [str(p["part"]) for r in f.rail_facts() if r["net"] in joined for p in r["produced_by"]]
+        refs = [r for r in dict.fromkeys(refs) if r in f.parts and f.parts[r].get("category") in ("ic", "discrete")][:15]
+        items = [{"id": f"T{n}", "text": q.text, "basis": q.basis} for n, q in enumerate(part, 1)]
+        extra = {"section": f"{section.number} {section.title}", "requirements": items}
+        data = self._detail([*names, *refs[:8]], section.block_ids, extra)
+        evidence = self._evidence(refs, [data, extra])
+        computed = [line for r in refs for line in f.computed(r)]
+        given = {**extra, "datasheets": evidence, "computed": computed, "input_data": self.input_data, "board_data": data}
+        if not self._fits(given):
+            given["board_data"] = {k: data[k] for k in ("rails", "resistors", "connected_parts") if k in data}
+        pool = pool_of(json.dumps(given | {"requirements": []}, ensure_ascii=False)) | pool_of(" ".join(q.text for q in part))
+        derived = " ".join(computed + [x for lines in self.input_data.values() for x in lines])
+
+        def supported(value: str, ref: str, field: str) -> bool:
+            wanted = [q for q, _r, _a in find_quantities(value)]
+            source = pool_of(derived) if re.search(r"computed|input_data|hesap", field, re.I) else pool_of(
+                " ".join(f.sheet(ref).values()) + " " + " ".join(f.computed(ref)) if ref in f.parts else "")
+            return all(known(q, source) for q in wanted)
+
+        def check(a):
+            got = {str(x.get("id")): x for x in a["requirements"]}
+            errors = [f"{i['id']} is missing" for i in items if i["id"] not in got]
+            for n, q in enumerate(part, 1):
+                x = got.get(f"T{n}")
+                if x is None:
+                    continue
+                text = str(x.get("text") or "")
+                before = set(self.problems(q.text, pool))
+                errors += [f"T{n}: {p}" for p in self.problems(text, pool) if p not in before]
+                if text.count("TBD") > q.text.count("TBD"):
+                    errors.append(f"T{n}: more TBD than before")
+                fewer = q.text.count("TBD") - text.count("TBD")
+                if fewer > 0 and not x.get("filled") and not x.get("dropped"):
+                    errors.append(f"T{n}: name the source of every filled value in \"filled\"")
+                for y in x.get("filled") or []:
+                    if not supported(str(y.get("value") or ""), str(y.get("part") or ""), str(y.get("field") or "")):
+                        errors.append(f"T{n}: {y.get('value')} is not in the data of {y.get('part')} ({y.get('field')}); use the real source or TBD")
+            return errors
+        answer, _errors = self._ask(self._system(prompts.FILL_TBD), given, check)
+        for x in answer.get("requirements") or []:
+            m = re.fullmatch(r"T(\d+)", str(x.get("id")) if isinstance(x, dict) else "")
+            if m and 0 < int(m.group(1)) <= len(part):
+                self._apply_fill(part[int(m.group(1)) - 1], x, supported, data, pool)
+
+    def _apply_fill(self, q: Requirement, x: dict, supported, data: dict, pool) -> None:
+        text = " ".join(str(x.get("text") or "").split())
+        filled = [y for y in x.get("filled") or [] if isinstance(y, dict)]
+        dropped = [str(d) for d in x.get("dropped") or [] if d]
+        good = bool(text) and text.count("TBD") <= q.text.count("TBD") and set(self.problems(text, pool)) <= set(self.problems(q.text, pool)) \
+            and all(supported(str(y.get("value") or ""), str(y.get("part") or ""), str(y.get("field") or "")) for y in filled) \
+            and (text.count("TBD") == q.text.count("TBD") or bool(filled or dropped))
+        notes = []
+        if good and text != q.text:
+            old = [] if q.rule else [GENERAL_FLAG]
+            q.text = text
+            basis = [b for b in q.basis.split(" — ")[0].split(", ") if b]
+            basis += [str(y["part"]) for y in filled if y.get("part") in self.facts.parts and y["part"] not in basis]
+            q.flag = "; ".join([*old, *self._flags(text, basis, data, pool)] + (["TBD datasheet'ten dolduruldu, kaynağını kontrol edin"] if filled else []))
+            note = q.basis.partition(" — ")[2]
+            q.basis = ", ".join(basis) + (f" — {note}" if note else "")
+            notes += [f"{y.get('value')}: " + " ".join(str(y[k]) for k in ("part", "field") if y.get(k)) for y in filled]
+            notes += [f"Verisi olmadığı için çıkarılan koşul: {d}" for d in dropped]
+        if "TBD" in q.text:
+            why = [f"{y.get('what')} ({WHY.get(y.get('why'), 'veri yok')}{': ' + str(y['part']) if y.get('why') == 'datasheet' and y.get('part') else ''})"
+                   for y in x.get("open") or [] if isinstance(y, dict) and y.get("what")]
+            if why:
+                q.flag = q.flag.replace(TBD_FLAG, "TBD: " + ", ".join(why))
+        if notes:
+            q.basis += (". " if " — " in q.basis else " — ") + "Kaynak: " + "; ".join(notes)
+
+    def _add_environment(self) -> None:
+        """4. bölüm: entegrelerin ortak çalışma sıcaklığı (kodla)."""
+        found, section = self.derived.temperature(), next((s for s in self.outline if s.number == "4" and s.include), None)
+        if not found or section is None or any(q.section == section.title for q in self.result.requirements):
+            return
+        low, high, missing = found
+        self.result.requirements.append(Requirement(
+            section.title, f"Kart, {low} °C ile {'+' if high > 0 else ''}{high} °C ortam sıcaklığı aralığında çalışmalıdır." if self.lang == "tr" else
+            f"The board shall operate over an ambient temperature range of {low} °C to {'+' if high > 0 else ''}{high} °C.",
+            basis="Entegrelerin datasheet çalışma sıcaklıklarının ortak aralığı", flag="Parçaların ortak aralığından türetildi, onaylayın"
+            + (f"; sıcaklık verisi olmayan: {', '.join(missing[:8])}" + (f" (+{len(missing) - 8})" if len(missing) > 8 else "") if missing else "")))
 
     # --- giriş metinleri ve kısaltmalar --------------------------------------
     def _document_job(self) -> _Job:
@@ -681,6 +815,9 @@ class Writer:
         for i, j in near_duplicates(r.requirements):
             q = r.requirements[j]
             q.flag = "; ".join(x for x in (q.flag, f"Şu maddeyle benzer, birini çıkarın: \"{r.requirements[i].text[:70]}…\"") if x)
+        left = [q for q in r.requirements if q.kind == "Requirement" and "TBD" in q.text]
+        r.tbd = len(left)
+        r.notes += [f"TBD kalan: {q.text[:90]}… [{q.flag}]" for q in left]
         missing = {} if r.cancelled else self.limits.uncovered(r.requirements)
         r.uncovered = sum(len(v) for v in missing.values())
         r.notes += [f"Hiçbir maddede geçmeyen hatlar, {ref}: {', '.join(nets)}" for ref, nets in missing.items()]

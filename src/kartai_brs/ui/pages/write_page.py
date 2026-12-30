@@ -102,7 +102,8 @@ class WritePage(QWidget):
         show("model", model, f"Model: {m.model_name}", "Model girilmemiş (Ayarlar)")
         show("board", st.board is not None, f"Kart: {st.board.name}" if st.board else "", "Şematik analiz JSON'u seçilmemiş (Girdi)")
         show("sheets", st.datasheets is not None and st.datasheets.files > 0,
-             f"Datasheet: {len(st.datasheets.matched)} parça eşleşti" if st.datasheets else "",
+             f"Datasheet: {len(st.datasheets.matched)} parça eşleşti" + (
+                 f"; {len(st.datasheets.missing)} parçanın datasheet'i yok, değerleri TBD kalabilir" if st.datasheets.missing else "") if st.datasheets else "",
              "Datasheet klasörü okunmamış (Girdi); yalnız analiz dosyasındaki datasheet bilgisi kullanılır")
         show("examples", sheet is not None, f"Kurallar: {len(sheet.examples)} satır" if sheet else "",
              "Kural listesi seçilmemiş (Girdi)")
@@ -191,6 +192,8 @@ class WritePage(QWidget):
                 + (f", {n['failed']} tamamlanmadı" if n["failed"] else "") + ".")
         for line in [*r.notes, *(f"Başarısız: {f}" for f in r.failures)]:
             self.log.appendPlainText(line)
+        if r.tbd:
+            text += f" {r.tbd} maddede TBD kaldı, nedenleri İnceleme'de."
         if r.uncovered:
             text += f" {r.uncovered} konnektör hattı hiçbir maddede geçmiyor (Günlük)."
         if r.failures:

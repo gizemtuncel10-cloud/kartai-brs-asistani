@@ -12,7 +12,7 @@ from .text import fold
 
 _VOLT = re.compile(r"gerilim|voltage|\b(?:vcc|vin|vdd|vds|vdss|vs|v\(br\)dss|bvdss)\b|absolute|mutlak")
 _RATING = re.compile(r"absolute|mutlak|\b(?:vds|vdss|v\(br\)dss|bvdss)\b|aralig|aralik|range|calisma|operating|besleme|supply|maks|max|dayan|withstand|ters|reverse|giris gerilimi|input voltage")
-_NOT_RATING = re.compile(r"esik|threshold|cikis|output|dogruluk|accuracy|hata|error|dusum|drop|seviye|level|ortak mod|common|dalgalanma|ripple|\besd\b|gate|kapi\b|vgs")
+_NOT_RATING = re.compile(r"esik|threshold|cikis|output|dogrulu|accuracy|hata|error|dusum|drop|seviye|level|ortak mod|common|dalgalanma|ripple|\besd\b|gate|kapi\b|vgs")
 _REVERSE = re.compile(r"ters|reverse")
 _NEGATIVE = re.compile(r"(?<![\w.])[-−–]\s?\d+(?:[.,]\d+)?\s*V")
 _CAPACITY_NOT = re.compile(r"giris|input|kisa devre|short|limit|sinir|algilama|sense|besleme|supply|quiescent|kaynak akimi")
@@ -55,14 +55,11 @@ class Limits:
                 if c.get("category") not in ("ic", "discrete") or self.f.is_short(ref) or ref in out:
                     continue
                 tops, reverse, lines = [], None, []
-                here = {fold(str(p.get("datasheet_name") or "")) for p in c.get("pins") or [] if str(p.get("net")) in self._joined(net)}
-                others = {fold(str(p.get("datasheet_name") or "")) for p in c.get("pins") or []} - here - {""}
                 for key, value in self.f.specs(ref).items():
                     k = fold(key)
                     if not _VOLT.search(k) or not _RATING.search(k) or _NOT_RATING.search(k):
                         continue
-                    words = set(re.findall(r"[a-z0-9_+]+", k))
-                    if c.get("category") == "ic" and words & others and not words & here:
+                    if not self.about_net(ref, k, self._joined(net)):
                         continue                                 # başka pinin sınırı ("Absolute Maximum > UV, OV: 6 V")
                     volts = volts_in_order = [q[0] for q, _r, _a in find_quantities(value) if q[1] == "V"]
                     if not volts:
@@ -76,6 +73,16 @@ class Limits:
                             reverse = max(reverse or 0, volts_in_order[0])
                 out[ref] = {"max": max(tops) if tops else None, "reverse": reverse, "lines": lines}
         return out
+
+    def about_net(self, ref: str, key: str, nets: set[str]) -> bool:
+        """Datasheet satırı (fold edilmiş) bir pinin adını anıyorsa, o pin bu netlerden birinde mi."""
+        c = self.f.parts[ref]
+        if c.get("category") != "ic":
+            return True
+        here = {fold(self.f.pin_name(ref, p)) for p in c.get("pins") or [] if str(p.get("net")) in nets}
+        others = {fold(self.f.pin_name(ref, p)) for p in c.get("pins") or []} - here - {""}
+        words = set(re.findall(r"[a-z0-9_+]+", key))
+        return not words & others or bool(words & here)
 
     def input_limits(self) -> dict[str, list[str]]:
         """Karta giren her ray için modele verilen sınırlar."""

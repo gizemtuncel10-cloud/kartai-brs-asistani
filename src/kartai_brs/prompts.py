@@ -1,6 +1,6 @@
 """Modele giden istemler. Talimatlar İngilizce; BRS metni seçilen dilde, açıklamalar Türkçe istenir."""
 
-PROMPT_VERSION = 4
+PROMPT_VERSION = 5
 
 ROLE = ("You are a senior electronics systems engineer writing the Board Requirements Specification (BRS) of one "
         "circuit board. All board data was extracted from the netlist and datasheets by code: connections, connector "
@@ -43,9 +43,13 @@ WRITING
   signal names mentioned in extra_info or guidance as explanation belong to the example too.
 - Unit and board names in the examples (the subject before "shall") belong to other boards: use this board's name.
 - Counts ("four (4) inputs") and signal ranges ("NAME_[0:3]") must come from this board's nets.
-- Every number with a unit must appear in the given data (datasheet specs, rail voltages, "computed" lines). If a needed
-  value is not in the data, write TBD in its place (e.g. "within TBD ms"). Do not calculate, estimate or round values.
-  Response, start-up and hold times are usually TBD.
+- Every number with a unit must appear in the given data. Before writing TBD look for the value in this order: "computed" lines
+  (thresholds with their tolerance), "input_data" (operating range, current and power limits of an input), "specs" and
+  "datasheet" of the part and of the parts it is connected to, "connected_parts", rail voltages. Use what you find. Do not
+  calculate, estimate or round values yourself.
+- TBD is the last resort and stands only for the essential limit of the requirement. Leave out an optional condition or a second
+  limit (ambient temperature, load, settling time...) when the data does not give it, instead of adding another TBD.
+  For the tolerance of an input supply prefer the computed operating range: "between 17.1 V and 32.4 V".
 - A rail or output with "connector_pins" also gets its maximum load current: use the converter's rated output current from
   its datasheet specs, without margin. A rail that does not reach a connector gets voltage and tolerance only.
   "reference_pins" are supply pins on a debug or jack connector: they are not outputs, do not state a load for them.
@@ -65,7 +69,7 @@ WRITING
 - Avoid vague words (adequate, sufficient, appropriate, should, approximately).
 - "basis": existing PART, PART.PIN or net names the requirement relies on. "note": one or two short Turkish sentences saying where the
   values come from and, for every TBD, why it is TBD: either which datasheet value of which part is missing in the data, or that
-  it is a system-level decision (supply tolerance, durations, ambient temperature, inrush and power budget usually are).
+  it is a system-level decision that no datasheet can give.
 - Do not mention functions the board does not have (e.g. "all communication interfaces" on a board without any)."""
 
 WRITE_RULES = ROLE + """
@@ -146,3 +150,20 @@ exact. "design_checks" (BRS Check Design, often Turkish) tells what to compare f
 - "basis": existing PART, PART.PIN or net names from the data that you used; required for compliant and mismatch.
 - "reason": one Turkish sentence.
 Return {"items": [{"id": "M1", "status": "compliant", "basis": ["U1"], "reason": "..."}]} with every given requirement exactly once."""
+
+FILL_TBD = ROLE + """
+
+TASK: the given requirements still contain TBD. Replace every TBD that the evidence supports. "datasheets" holds everything known
+about the parts, "computed" and "input_data" hold values calculated by code from the netlist and the datasheets.
+- Use a value only when it really is the quantity the TBD stands for, at the board level: right part, right pin or function, right
+  condition. A typical value is not a maximum. A value of another function is wrong even when the unit fits.
+- For every replaced TBD give "value" exactly as written in the text, "part" (reference designator) and "field" (name of the
+  datasheet line, or "computed" / "input_data").
+- For an input supply tolerance use the computed operating range of "input_data" and rewrite the phrase as a range.
+- An optional condition whose TBD cannot be supported may be removed when the requirement stays complete and testable without it;
+  name it in "dropped". Never remove the limit the requirement is about, and never change anything else in the sentence.
+- For every TBD that stays, add to "open" what it is and why: "datasheet" (a part's datasheet should give it but the data does not:
+  name the part) or "system" (budget, duration or tolerance decided at system level).
+Write "what" and "dropped" in short Turkish; the requirement stays in {language}. {shall}
+Return {{"requirements": [{{"id": "T1", "text": "...", "filled": [{{"value": "16.75 V", "part": "U2", "field": "computed"}}],
+"dropped": ["..."], "open": [{{"what": "...", "why": "datasheet", "part": "U2"}}]}}]}} with every given requirement exactly once."""

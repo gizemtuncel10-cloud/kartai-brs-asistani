@@ -65,6 +65,11 @@ def fmt(value, unit: str) -> str | None:
     return f"{value / scale:.5g} {pre}{unit}"
 
 
+def volts(value: float) -> str:
+    """Hesaplanan gerilim: iki ondalık yeter."""
+    return f"{round(value, 2):g} V"
+
+
 _PACKAGES = {"0201", "0402", "0603", "0805", "1206", "1210", "1812", "2010", "2512"}
 _OHM = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)?)\s*(m(?=R|Ω|OHM|Ohm|ohm)|[kKMR])?(\d*)\s*(?:R|Ω|OHMS?|Ohms?|ohms?)?(?![\w.])")
 

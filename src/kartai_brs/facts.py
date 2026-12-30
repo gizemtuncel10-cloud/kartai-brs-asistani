@@ -7,7 +7,7 @@ from collections import defaultdict
 
 from .board import Board, natural
 from .datasheets.loader import Datasheet
-from .quantity import find_quantities, fmt, parse_ohm
+from .quantity import find_quantities, fmt, parse_ohm, volts
 from .text import fold
 
 SERIES_MAX_OHM = 1_000               # konnektörle arasında bu kadar seri direnç olan hat dışarıdan erişilir sayılır
@@ -18,7 +18,7 @@ _THRESHOLD = ("esik", "threshold", "referans", "reference")
 _PIN_WORDS = (("uv", r"uv|under[- ]?volt|dusuk gerilim"), ("ov", r"(?<![a-z])v?ov(?!er)|ovlo|over[- ]?volt|asiri gerilim"),
               ("en", r"\b(en|enable|etkinlestirme|run|shdn|shutdown)\b"), ("run", r"\b(run|en|enable)\b"), ("shdn", r"shdn|shutdown|kapatma"),
               ("fb", r"\b(v?fb|v?ref|feedback|geri besleme|reference|referans)\b"), ("adj", r"\b(adj|ref|reference|referans)\b"))
-_NOT_THRESHOLD = re.compile(r"hister|hyster|delay|gecikme|sure|akim|current|mutlak|absolute|clamp|cikis|output|sicaklik|dogruluk|accuracy|aralig|aralik|range|giris gerilimi|input voltage")
+_NOT_THRESHOLD = re.compile(r"hister|hyster|delay|gecikme|sure|akim|current|mutlak|absolute|clamp|cikis|output|sicakli|dogrulu|accuracy|aralig|aralik|range|giris gerilimi|input voltage")
 _NAME_VOLT = re.compile(r"(?:^|[+_/])(?:(\d+)V(\d+)|(\d+(?:P\d+)?)V)(?![0-9A-Z]*OLT)", re.I)
 _SUPPLY_PIN = re.compile(r"^(VCC|VIN|VDD|VS|V\+|IN|SOURCE|SRC|OUT|VOUT|SENSE|SNS)", re.I)
 _SENSE = ("sense", "algilama", "current limit", "akim sinir", "overcurrent", "asiri akim", "limit threshold")
@@ -79,6 +79,7 @@ class BoardFacts:
                 self._two_pin[nets[0]].append((ref, nets[1]))
                 self._two_pin[nets[1]].append((ref, nets[0]))
         self.reference_connectors = {str(c["refdes"]) for c in board.connectors if self._is_reference(c)}
+        self._threshold_cache: dict[str, list[dict]] = {}
         self.external = self._external()
         self.dividers = self._dividers()
         self.senses = self._senses()
@@ -108,8 +109,35 @@ class BoardFacts:
     def specs(self, ref: str) -> dict[str, str]:
         c = self.parts.get(ref) or {}
         ds = self.datasheets.get(str(c.get("mpn")))
-        return flat(ds.specs if ds and ds.specs else c.get("datasheet_specs") or {})
+        return {**flat(c.get("datasheet_specs") or {}), **flat(ds.specs if ds else {})}
 
+    def _sheet_pin(self, ref: str, pin: dict):
+        ds = self.datasheets.get(str((self.parts.get(ref) or {}).get("mpn")))
+        return next((x for x in ds.pins if x.number == str(pin.get("pin"))), None) if ds else None
+
+    def pin_name(self, ref: str, pin: dict) -> str:
+        """Pinin datasheet adı; analizde yoksa datasheet dosyasından."""
+        x = None if pin.get("datasheet_name") else self._sheet_pin(ref, pin)
+        return str(pin.get("datasheet_name") or (x.name if x else "") or "")
+
+    def _pin_texts(self, ref: str, pin: dict) -> list[str]:
+        x = self._sheet_pin(ref, pin)
+        texts = [pin.get("datasheet_electrical"), pin.get("datasheet_details")] + ([x.electrical, x.details] if x else [])
+        return list(dict.fromkeys(str(t) for t in texts if t))
+
+    def sheet(self, ref: str) -> dict[str, str]:
+        """Parçanın datasheet'indeki bütün bilgi: teknik özellikler, pinler, notlar ve genel bilgiler."""
+        c = self.parts.get(ref) or {}
+        ds = self.datasheets.get(str(c.get("mpn")))
+        out = self.specs(ref)
+        for p in c.get("pins") or []:
+            name, texts = self.pin_name(ref, p), self._pin_texts(ref, p)
+            if texts:
+                out.setdefault(f"Pin {p.get('pin')} {name}".strip(), "; ".join(texts))
+        if ds:
+            out.update({f"Genel > {k}": v for k, v in flat(ds.basic).items()})
+            out.update({k if k not in out else f"Not > {k}": v for k, v in flat(ds.notes).items()})
+        return out
     # --- dış konnektöre ulaşan hatlar --------------------------------------
     def _external(self) -> dict[str, list[str]]:
         """Net -> ulaşılan konnektör pinleri. Ferrit/bobin/sigorta/0 Ω ve küçük seri dirençlerden geçilir."""
@@ -198,36 +226,113 @@ class BoardFacts:
                 out.append({"ic": ic, "resistor": ref, "ohm": r, "nets": nets})
         return out
 
-    def computed(self, ref: str) -> list[str]:
-        """Bölücü ve akım algılama direncinden, datasheet eşiğiyle hesaplanan koruma/etkinleştirme seviyeleri."""
+    def _ranges(self, items: list[tuple[str, str]], low: float, high: float) -> list[tuple[float, float, float]]:
+        """Datasheet satırlarından (en düşük, tipik, en yüksek). "> min / > typ / > max" satırları birleşir; "± %" uygulanır."""
+        groups: dict[str, list[str]] = defaultdict(list)
+        for k, t in items:
+            stem = re.sub(r"\b(min|typ|tip|max|maks|nom)[a-z]*\b", "", fold(k)).strip(" >")
+            parts = [t]
+            if re.search(r"rising|yuksel", fold(t)) and re.search(r"falling|dus", fold(t)):
+                parts = re.split(r"[;,/]\s+", t)                 # yükselen ve düşen eşik ayrı değerlerdir
+            for n, part in enumerate(parts):
+                groups[f"{stem}#{n}" if len(parts) > 1 else stem].append(part)
+        out = []
+        for texts in groups.values():
+            text = "; ".join(texts)
+            v = sorted({q[0] for q, _r, _a in find_quantities(text) if q[1] == "V" and low <= q[0] <= high})
+            pct = [q[0] for q, _r, _a in find_quantities(text) if q[1] == "%"] if "±" in text or "+/-" in text else []
+            if len(v) == 1:
+                d = v[0] * min(pct) / 100 if pct else 0.0
+                out.append((v[0] - d, v[0], v[0] + d))
+            elif len(v) in (2, 3) and v[-1] <= 1.3 * v[0]:
+                out.append((v[0], v[1] if len(v) == 3 else (v[0] + v[1]) / 2, v[-1]))
+            else:
+                out += [(x, x, x) for x in v]
+        return list(dict.fromkeys(out))
+
+    def _accuracy(self, specs: dict[str, str]) -> float | None:
+        """Eşik / referans doğruluğu (%), ayrı satırda verilmişse."""
+        found = [q[0] for k, t in specs.items() if any(w in fold(k) for w in _THRESHOLD) and re.search(r"dogrulu|accuracy|tolerans|tolerance", fold(k))
+                 for q, _r, _a in find_quantities(t) if q[1] == "%"]
+        return min(found) if found else None
+
+    def tolerance(self, ref: str) -> float | None:
+        """Direncin toleransı (%), değer ya da tanım alanından."""
+        c = self.parts[ref]
+        m = re.search(r"(\d+(?:[.,]\d+)?)\s*%", f"{c.get('tolerance') or ''} {c.get('value') or ''} {c.get('description') or ''}")
+        return float(m.group(1).replace(",", ".")) if m else None
+
+    def thresholds(self, ref: str) -> list[dict]:
+        """Bölücülü pinlerin eşiği, kaynak gerilimi cinsinden: en düşük / tipik / en yüksek."""
+        if ref in self._threshold_cache:
+            return self._threshold_cache[ref]
         out, specs = [], self.specs(ref)
         for p in (self.parts.get(ref) or {}).get("pins") or []:
             d = self.dividers.get(f"{ref}.{p.get('pin')}")
             if not d:
                 continue
-            name = str(p.get("datasheet_name") or "")
-            head = (f"{ref}.{p.get('pin')} ({name or 'adsız'}): {', '.join(d['resistors'])} bölücüsü, "
-                    f"{d['rail']} = pin gerilimi × {d['factor']:.4g}")
-            texts = [str(p.get(k)) for k in ("datasheet_electrical", "datasheet_details") if p.get(k)]
+            name = self.pin_name(ref, p)
             word = re.compile(rf"(?<![A-Za-z]){re.escape(name)}(?![A-Za-z])", re.I) if name else None
             alias = _pin_pattern(name)
-            texts += [f"{k}: {v}" for k, v in specs.items()
-                      if word and word.search(k) and any(w in fold(k) for w in _THRESHOLD)]
-            volts = {v for t in texts if any(w in fold(t) for w in _THRESHOLD)
-                     for (v, unit), _r, _a in find_quantities(t) if unit == "V" and 0 < v < 10}
+            items = [("pin", t) for t in self._pin_texts(ref, p) if any(w in fold(t) for w in _THRESHOLD)]
+            items += [(k, v) for k, v in specs.items() if word and word.search(k) and any(w in fold(k) for w in _THRESHOLD)
+                      and not re.search(r"dogrulu|accuracy", fold(k))]
+            ranges = self._ranges(items, 0.01, 10)
             if alias:                                            # "VUV(th)", "Undervoltage comparator", "UV > typ"
-                volts |= {v for k, t in specs.items() if alias.search(fold(k)) and not _NOT_THRESHOLD.search(fold(k))
-                          for (v, unit), _r, _a in find_quantities(t) if unit == "V" and 0.3 <= v <= 6}
-            volts = sorted(volts)
-            out.append(head + "".join(f"; eşik {fmt(v, 'V')} ise {d['rail']} = {fmt(v * d['factor'], 'V')} (hesaplanan)"
-                                      for v in volts[:4]))
+                ranges += self._ranges([(k, t) for k, t in specs.items() if alias.search(fold(k)) and not _NOT_THRESHOLD.search(fold(k))], 0.3, 6)
+            accuracy, x = self._accuracy(specs), d["factor"] - 1
+            tol = [self.tolerance(r) for r in d["resistors"]]
+            t = max(tol) / 100 if tol and None not in tol else 0.0
+            base = re.sub(r"[^a-z]", "", fold(name))
+            kind = next((k for k in ("uv", "ov") if base.startswith(k) or base.endswith(k)), "fb" if base.startswith(("fb", "vfb", "adj")) else "")
+            for lo, typ, hi in dict.fromkeys(ranges):
+                if lo == hi and accuracy:
+                    lo, hi = typ * (1 - accuracy / 100), typ * (1 + accuracy / 100)
+                out.append({"pin": f"{ref}.{p.get('pin')}", "name": name, "rail": d["rail"], "kind": kind, "at_pin": typ, "typ": typ * d["factor"],
+                            "low": lo * (1 + x * (1 - t) / (1 + t)), "high": hi * (1 + x * (1 + t) / (1 - t)), "resistor_tolerance": bool(t)})
+        uniq = {}
+        for item in out:                                         # aynı eşik birden çok yazımdan geldiyse toleransı bilinen kalır
+            key = (item["pin"], round(item["at_pin"], 4))
+            if key not in uniq or item["high"] - item["low"] > uniq[key]["high"] - uniq[key]["low"]:
+                uniq[key] = item
+        self._threshold_cache[ref] = list(uniq.values())
+        return self._threshold_cache[ref]
+
+    def current_limits(self) -> list[dict]:
+        out = []
         for s in self.senses:
-            if s["ic"] != ref:
+            items = [(k, t) for k, t in self.specs(s["ic"]).items() if any(w in fold(k) for w in _SENSE)]
+            t = (self.tolerance(s["resistor"]) or 0) / 100
+            for lo, typ, hi in self._ranges(items, 0.001, 0.5):
+                out.append({**s, "at_pin": typ, "typ": typ / s["ohm"], "low": lo / s["ohm"] / (1 + t), "high": hi / s["ohm"] / (1 - t)})
+        return out
+
+    def computed(self, ref: str) -> list[str]:
+        """Bölücü ve akım algılama direncinden, datasheet eşiğiyle hesaplanan koruma/etkinleştirme/çıkış seviyeleri."""
+        out = []
+
+        def spread(x, unit) -> str:
+            show = volts if unit == "V" else lambda v: fmt(round(v, 3), unit)
+            if x["high"] - x["low"] <= 1e-6 * x["typ"]:
+                return ""
+            pct = max(x["high"] - x["typ"], x["typ"] - x["low"]) / x["typ"] * 100
+            return f", toleransla {show(x['low'])} - {show(x['high'])}, yani ± {pct:.1f} % (hesaplanan)"
+        found = self.thresholds(ref)
+        for p in (self.parts.get(ref) or {}).get("pins") or []:
+            pin = f"{ref}.{p.get('pin')}"
+            d = self.dividers.get(pin)
+            if not d:
                 continue
-            volts = sorted({v for k, t in specs.items() if any(w in fold(k) for w in _SENSE)
-                            for (v, unit), _r, _a in find_quantities(t) if unit == "V" and 0 < v <= 0.5})
-            out.append(f"{s['resistor']} ({fmt(s['ohm'], 'Ω')}) {ref} akım algılama direnci, {s['nets'][0]} - {s['nets'][1]}"
-                       + "".join(f"; eşik {fmt(v, 'V')} ise akım {fmt(v / s['ohm'], 'A')} (hesaplanan)" for v in volts[:4]))
+            mine = [x for x in found if x["pin"] == pin][:4]
+            out.append(f"{pin} ({self.pin_name(ref, p) or 'adsız'}): {', '.join(d['resistors'])} bölücüsü, {d['rail']} = pin gerilimi × {d['factor']:.4g}"
+                       + "".join(f"; eşik {fmt(x['at_pin'], 'V')} ise {d['rail']} = {fmt(x['typ'], 'V')} (hesaplanan){spread(x, 'V')}" for x in mine)
+                       + ("; direnç toleransı verisi yok, tolerans yalnız eşikten" if mine and not mine[0]["resistor_tolerance"] and spread(mine[0], "V") else ""))
+        limits = [x for x in self.current_limits() if x["ic"] == ref]
+        for s in self.senses:
+            if s["ic"] == ref:
+                out.append(f"{s['resistor']} ({fmt(s['ohm'], 'Ω')}) {ref} akım algılama direnci, {s['nets'][0]} - {s['nets'][1]}"
+                           + "".join(f"; eşik {fmt(x['at_pin'], 'V')} ise akım {fmt(x['typ'], 'A')} (hesaplanan){spread(x, 'A')}"
+                                     for x in limits if x["resistor"] == s["resistor"]))
         return out
 
     # --- raylar ------------------------------------------------------------
@@ -268,6 +373,8 @@ class BoardFacts:
             if not isinstance(nominal, (int, float)) or not nominal:
                 nominal = next((x for t in made if isinstance(
                     x := (self.parts.get(t["source"], {}).get("regulator_analysis") or {}).get("expected_output"), (int, float))), None)
+                if nominal is None:                              # geri besleme bölücüsünden çıkış gerilimi
+                    nominal = next((x["typ"] for t in made for x in self.thresholds(t["source"]) if x["kind"] == "fb" and x["rail"] == net), None)
                 if nominal is None:
                     nominal, guessed = voltage_from_name(net), True
             out.append({
