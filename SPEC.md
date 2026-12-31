@@ -28,6 +28,10 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 - Excel'deki her satır bir kuraldır. Önce kartta karşılığı var mı diye sorulur (8'erli gruplar, kartın özeti, raylar, konnektöre
   çıkan hatlar, hesaplar); model dayanak gösterir, kod dayanağın gerçek olduğunu denetler. Karşılığı yoksa madde yazılmaz ve
   nedeni Yazım ekranındaki "Kurallar" tablosunda görünür. Bölümü "Genel" ya da boş satır kural değil, genel yazım talimatıdır.
+- Datasheet incelemesi bütün arayüzler içindir, yalnız güç için değil (kullanıcı kararı, 2026-12-31). Özetten "karşılığı yok" denen kural,
+  o arayüzün parçalarının bütün datasheet bilgisiyle yeniden sorulur (parçalar kodla bulunur, `_FAMILY`; kartta o arayüzün parçası yoksa
+  sorulmaz) ve incelenen parçalar nedende yazar. Yazarken bloktaki öbür parçaların ve hattın öbür ucundaki entegrelerin datasheet'i de
+  gider (`related_datasheets`); asıl parçaların tam bilgisi sığmıyorsa önce kurallar ve hedefler bölünür, kısaltma son çaredir.
 - Yer: Excel'deki bölüm bir BRS başlığıysa orası; konnektörden giren güç 2.2; kalanı devrenin bloğunun bulunduğu 3.x başlığı.
 - Dış konnektöre çıkan rayda gerilim + tolerans + akım, çıkmayanda gerilim + tolerans yazılır. Konnektöre ulaşma kodla bulunur
   (ferrit, bobin, sigorta, 0 Ω ve en fazla 1 kΩ seri dirençten geçilir).

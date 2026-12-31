@@ -1,6 +1,6 @@
 """Modele giden istemler. Talimatlar İngilizce; BRS metni seçilen dilde, açıklamalar Türkçe istenir."""
 
-PROMPT_VERSION = 5
+PROMPT_VERSION = 6
 
 ROLE = ("You are a senior electronics systems engineer writing the Board Requirements Specification (BRS) of one "
         "circuit board. All board data was extracted from the netlist and datasheets by code: connections, connector "
@@ -31,6 +31,14 @@ says the requirement must not be written unless a circuit or connector access ex
 Return {"rules": [{"id": "R2", "applies": "yes" | "no", "reason": "...", "targets": [{"subject": "...", "refs": ["..."],
 "blocks": ["B01"], "input_power": false}]}]} with every given rule exactly once."""
 
+MATCH_DETAIL = MATCH + """
+
+SECOND LOOK: these rules were judged not applicable from a short summary. "datasheets" now holds everything known about the parts of
+this interface family. Read them line by line for every rule: a function, limit, timing or protection that the rule is about may be
+described there (e.g. fail-safe output, transmitter timeout, slew rate, isolation, loopback, short-circuit protection). Answer "yes"
+when the datasheet or the netlist proves it, and put the part in "refs". Answer "no" when it is really absent or when the guidance
+forbids the requirement for this board, and say in "reason" which parts were examined and what is missing."""
+
 _COMMON = """
 WRITING
 - Write the requirement text in {language}. {shall}
@@ -45,7 +53,11 @@ WRITING
 - Counts ("four (4) inputs") and signal ranges ("NAME_[0:3]") must come from this board's nets.
 - Every number with a unit must appear in the given data. Before writing TBD look for the value in this order: "computed" lines
   (thresholds with their tolerance), "input_data" (operating range, current and power limits of an input), "specs" and
-  "datasheet" of the part and of the parts it is connected to, "connected_parts", rail voltages. Use what you find. Do not
+  "datasheet" of the part, "related_datasheets" (full data of the other parts in the block and at the other end of its lines),
+  "connected_parts", "resistors" (termination, pull-up), "clock_parts", rail voltages. This holds for every interface, not only
+  power: data rate, clock frequency, output and threshold levels, impedance, protection level, timing, accuracy, resolution.
+  A value from another part may be used only when it describes the same signal or function; name that part in "basis".
+  Use what you find. Do not
   calculate, estimate or round values yourself.
 - TBD is the last resort and stands only for the essential limit of the requirement. Leave out an optional condition or a second
   limit (ambient temperature, load, settling time...) when the data does not give it, instead of adding another TBD.

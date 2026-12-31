@@ -137,7 +137,7 @@ def test_run_places_flags_and_reports(power_doc, tmp_path):
     can = by["The board shall provide a CAN interface on J1."]
     assert can.section == "CAN Interface" and "genel kalıpla" in can.flag and not can.rule
     assert {x.rule.id: x.status for x in r.rules} == {"R2": "written", "R3": "written", "R4": "skipped"}
-    assert next(x for x in r.rules if x.rule.id == "R4").reason == "Tek giriş var"
+    assert next(x for x in r.rules if x.rule.id == "R4").reason == "Tek giriş var (İncelenen datasheet: U1, U2, U3)"
     assert [q for q in r.requirements if q.section.startswith("Acronyms")][0].table[1:] == [["CAN", "Controller Area Network"]]
     order = [q.section for q in r.requirements]
     assert order[0] == "Purpose" and order[-1] == "TESTABILITY REQUIREMENTS" and not r.failures
@@ -171,7 +171,37 @@ def test_unknown_match_ref_is_not_used(power_doc, tmp_path):
 def test_empty_thinking_answer_splits_the_job(power_doc, tmp_path):
     client = FakeClient(lambda k, p: result("", "length", "düşünme") if k == "match" and len(p["rules"]) > 1 else None)
     r = make(power_doc, client, tmp_path).run()
-    assert [len(p["rules"]) for k, p, _m in client.calls if k == "match"] == [3, 1, 2, 1, 1] and not r.failures
+    first = [len(p["rules"]) for k, p, _m in client.calls if k == "match" and "datasheets" not in p]
+    assert first == [3, 1, 2, 1, 1] and not r.failures
+
+
+def test_absent_rule_is_checked_again_with_the_datasheets(power_doc, tmp_path):
+    """Özetten "yok" denen kural, arayüzünün parçalarının datasheet'iyle yeniden sorulur; her arayüzde."""
+    next(c for c in power_doc["components"] if c["refdes"] == "U4")["datasheet_specs"] = {"TXD zaman aşımı": "TXD 2 ms low kalırsa sürücü kapanır"}
+    sheet = ExampleSheet([Example("CAN", "The board shall release the bus after a transmitter timeout.", "", 2, interface="CAN"),
+                          Example("Ethernet", "The board shall support 1000BASE-T.", "", 3, interface="Ethernet")])
+
+    def hook(kind, p):
+        if kind == "match":
+            found = "2 ms" in json.dumps(p.get("datasheets", ""))
+            return json.dumps({"rules": [{"id": r["id"], "applies": "yes" if found and r["id"] == "R2" else "no", "reason": "x", "targets":
+                               [{"subject": "CAN", "refs": ["U4"], "blocks": ["B02"]}] if found and r["id"] == "R2" else []} for r in p["rules"]]})
+        if kind == "rules":
+            return json.dumps({"requirements": [{"rule": "R2", "text": "The board shall release the CAN bus within 2 ms.", "basis": ["U4"], "note": "U4"}]})
+    client = FakeClient(hook)
+    board = Board(tmp_path / "b.json", power_doc)
+    r = Writer(board, {}, sheet, build_outline(board), client, sleep=lambda _s: None).run()
+    second = [p for k, p, _m in client.calls if k == "match" and "datasheets" in p]
+    assert [([x["id"] for x in p["rules"]], list(p["datasheets"])) for p in second] == [(["R2"], ["U4"])]     # Ethernet parçası yok: sorulmaz
+    assert any(q.rule == "R2" and "2 ms" in q.text for q in r.requirements)
+
+
+def test_writing_sees_the_datasheets_of_the_other_parts(power_doc, tmp_path):
+    power_doc["components"].append(part("U5", "ic", [("RXD", "CAN_H"), ("X", "OTHER")], type="MCU", datasheet_specs={"CAN hızı": "1 Mbit/s"}))
+    w = make(power_doc, FakeClient(), tmp_path)
+    data = w._detail(["U1"], ["B01"], {"section": "x"})
+    assert {"U2", "U3"} <= set(data["related_datasheets"]) and "U1" not in data["related_datasheets"]
+    assert w._detail(["U4"], ["B02"], {"section": "x"})["related_datasheets"]["U5"]["CAN hızı"] == "1 Mbit/s"
 
 
 def test_failed_section_is_retried_then_reported(power_doc, tmp_path):

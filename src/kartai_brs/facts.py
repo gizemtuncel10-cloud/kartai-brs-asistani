@@ -168,8 +168,18 @@ class BoardFacts:
             value = self.ohm(ref)
             if value:
                 kind = "pull-down" if other in self.grounds else "pull-up" if other in self.rails else "seri ya da sonlandırma"
-                out.append(f"{ref} {fmt(value, 'Ω')} {kind}, {other}")
+                tol = self.tolerance(ref)
+                out.append(f"{ref} {fmt(value, 'Ω')}{f' ± {tol:g} %' if tol else ''} {kind}, {other}")
         return out
+
+    def timing_parts(self, nets) -> list[str]:
+        """Bu hatlardaki kristal ve rezonatörler (frekans, ppm)."""
+        out = {}
+        for ref in {r for n in nets for r, _p in self.net_pins.get(n, [])}:
+            c = self.parts[ref]
+            if re.search(r"crystal|kristal|resonator|rezonator|oscillator|osilator|xtal", fold(f"{c.get('type') or ''} {c.get('description') or ''}")):
+                out[ref] = f"{ref}: " + ", ".join(str(c[k]) for k in ("type", "value", "description", "mpn") if c.get(k))
+        return [out[r] for r in sorted(out, key=natural)]
 
     # --- hesaplar ----------------------------------------------------------
     def _is_source(self, net: str) -> bool:

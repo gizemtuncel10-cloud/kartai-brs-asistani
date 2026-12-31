@@ -35,7 +35,18 @@ INPUT_RATIO = 0.55
 RULES_PER_MATCH = 8
 RULES_PER_WRITE = 5
 FILL_BATCH = 4
+DETAIL_PARTS = 10
 TBD_FLAG = "TBD değeri tamamlayın"
+# Excel'deki arayüz / konu -> datasheet'i incelenecek parçaların tanınması (tür, tanım, amaç, pin ve hat adları, blok adı)
+_FAMILY = (
+    (r"power|guc|besleme|ltc|oring|sequence|interruption|protection|koruma", r"regulat|convert|donustur|\bldo\b|buck|boost|surge|hot.?swap|oring|ideal di|supervis"
+     r"|sequenc|koruma|protect|power|guc|gerilim|efuse|load switch|current limit"),
+    (r"discrete|ayrik", r"discrete|\bdisc|comparator|karsilastir|low.?side|high.?side|open.?(gnd|ground)|28v.?open|relay|role|low side|high side|anahtar(?!lama)|switch(?!ing)"),
+    (r"1553", r"1553"), (r"422|485|232", r"422|485|232|\bhat (surucu|alici)|line (driver|receiver)"), (r"\bcan\b", r"\bcan\b|canh|canl|can_"),
+    (r"429|arinc", r"429|arinc"), (r"\bspi\b", r"(?<![a-z])q?spi(?![a-z])|mosi|miso|sclk"), (r"i2c|smbus", r"i2c|\bsda\b|_sda|smbus|\bscl\b"),
+    (r"ethernet|\beth", r"ethernet|\bphy\b|mdio|rgmii|sgmii|mdi\d|1000base|100base"), (r"clock|saat", r"clock|osc|osil|kristal|crystal|\bpll\b|jitter|jtag"),
+    (r"analog|rtd|rvdt|frequency|potan", r"\badc\b|analog|amplif|yukselt|rtd|rvdt|lvdt|sensor|resolver|frekans|instrument"),
+    (r"video|hdmi|sdi|display", r"hdmi|\bsdi\b|display|video|818|serdes|lvds|serializ"), (r"pcie|pci", r"pcie|pci express|pci_"), (r"\busb\b", r"\busb"))
 WHY = {"system": "sistem kararı", "datasheet": "datasheet'te bulunamadı"}
 RETRY_WAITS = (20, 60)
 FATAL = {401, 403, 404}
@@ -132,12 +143,15 @@ class Writer:
         self.targets: dict[str, list[dict]] = {}
         self.reasons: dict[str, str] = {}
         self.unmatched: set[str] = set()
+        self._family_cache: dict[str, list[str]] = {}
+        self.examined: dict[str, list[str]] = {}
         self.done = self.total = 0
 
     # --- çalıştırma --------------------------------------------------------
     def run(self) -> WriteResult:
         try:
             self._run_jobs(self._match_jobs())
+            self._run_jobs(self._second_look_jobs())
             jobs = self._write_jobs()
             self._run_jobs(jobs)
             self._run_jobs(self._general_jobs() + [self._document_job()])
@@ -274,17 +288,65 @@ class Writer:
     def _match_jobs(self) -> list[_Job]:
         return [self._match_job(self.rules[i:i + RULES_PER_MATCH]) for i in range(0, len(self.rules), RULES_PER_MATCH)]
 
-    def _match_job(self, rules: list[Rule]) -> _Job:
+    def _family_parts(self, rule: Rule) -> list[str]:
+        """Kuralın arayüzüyle ilgili entegre ve ayrık parçalar."""
+        e = rule.example
+        topic = fold(f"{e.interface} {e.section}")
+        words = next((w for key, w in _FAMILY if re.search(key, fold(e.interface or e.section))), None) \
+            or next((w for key, w in _FAMILY if re.search(key, topic)), None) \
+            or "|".join(re.escape(w) for w in re.findall(r"[a-z0-9]{4,}", topic)) or "$^"
+        if words not in self._family_cache:
+            names = {str(c): f"{b.get('name')} {b.get('function')}" for b in self.board.blocks for c in b.get("components") or []}
+            self._family_cache[words] = [ref for ref, c in sorted(self.facts.parts.items(), key=lambda x: natural(x[0]))
+                                         if c.get("category") in ("ic", "discrete") and c.get("populated", True) and not self.facts.is_short(ref)
+                                         and re.search(words, fold(" ".join(str(x) for x in (
+                                             c.get("type"), c.get("description"), c.get("datasheet_purpose"), names.get(ref),
+                                             *(f"{self.facts.pin_name(ref, p)} {p.get('net')}" for p in c.get("pins") or [])))))]
+        return self._family_cache[words]
+
+    def _second_look_jobs(self) -> list[_Job]:
+        """Özetten "karşılığı yok" denen kurallar, o arayüzün parçalarının bütün datasheet bilgisiyle yeniden sorulur. Arayüzün
+        kartta hiç parçası yoksa sorulmaz."""
+        groups: dict[tuple[str, ...], list[Rule]] = {}
+        for r in self.rules:
+            if r.id not in self.unmatched and not self.targets.get(r.id) and (parts := self._family_parts(r)):
+                groups.setdefault(tuple(parts), []).append(r)
+        jobs = []
+        for parts, rules in groups.items():
+            for k in range(0, len(rules), RULES_PER_MATCH):
+                asked, left = rules[k:k + RULES_PER_MATCH], list(parts)
+                extra = [self.overview(3), [r.payload() for r in asked]]
+                while left:                                      # sığmayan parçalar atılmaz, ayrı istekte sorulur
+                    got = self._evidence(left[:DETAIL_PARTS], extra)
+                    if got:
+                        jobs.append(self._match_job(asked, list(got)))
+                    left = left[left.index(list(got)[-1]) + 1:] if got else left[DETAIL_PARTS:]
+        return jobs
+
+    def _match_job(self, rules: list[Rule], parts: list[str] | None = None) -> _Job:
         def run():
-            items = [r.payload() for r in rules]
-            answer, _errors = self._ask(prompts.MATCH, {**self._overview_fitting(items), "rules": items},
-                                        lambda a: self._check_match(a, rules))
+            open_rules = [r for r in rules if not (parts and self.targets.get(r.id))]      # önceki parça grubunda bulunmuş olabilir
+            if not open_rules:
+                return
+            items = [r.payload() for r in open_rules]
+            if parts:
+                evidence = self._evidence(parts, [self.overview(3), items])
+                view = {**self._overview_fitting([items, evidence]), "datasheets": evidence}
+            else:
+                view = self._overview_fitting(items)
+            answer, _errors = self._ask(prompts.MATCH_DETAIL if parts else prompts.MATCH, {**view, "rules": items},
+                                        lambda a: self._check_match(a, open_rules))
             found = {str(x.get("id")): x for x in answer.get("rules") or [] if isinstance(x, dict)}
-            for r in rules:
+            for r in open_rules:
                 x = found.get(r.id)
                 if x is None:
-                    self.unmatched.add(r.id)
+                    if not parts:
+                        self.unmatched.add(r.id)
                     continue
+                if parts and x.get("applies") != "yes":
+                    seen = self.examined.setdefault(r.id, [])
+                    seen += [p for p in parts if p not in seen]
+                    x = {**x, "reason": f"{x.get('reason') or ''} (İncelenen datasheet: {', '.join(seen)})".strip()}
                 self.unmatched.discard(r.id)
                 self.reasons[r.id] = str(x.get("reason") or "")
                 targets = [t for t in x.get("targets") or [] if isinstance(t, dict) and self._refs(t)]
@@ -294,10 +356,12 @@ class Writer:
 
         def split():
             half = len(rules) // 2
-            return [self._match_job(rules[:half]), self._match_job(rules[half:])] if half else []
-        for r in rules:
-            self.unmatched.add(r.id)
-        return _Job(f"Kural eşleştirme {rules[0].id}-{rules[-1].id}", run, split)
+            return [self._match_job(rules[:half], parts), self._match_job(rules[half:], parts)] if half else []
+        if not parts:
+            for r in rules:
+                self.unmatched.add(r.id)
+        return _Job(f"{'Datasheet incelemesi' if parts else 'Kural eşleştirme'} {rules[0].id}-{rules[-1].id}"
+                    + (f" ({parts[0]}…)" if parts else ""), run, split)
 
     def _refs(self, target: dict) -> list[str]:
         return [str(r) for r in target.get("refs") or [] if self.facts.exists(str(r))]
@@ -354,18 +418,32 @@ class Writer:
             ids = list(dict.fromkeys(r.id for r, _t in items))
             for i in range(0, len(ids), RULES_PER_WRITE):
                 part = set(ids[i:i + RULES_PER_WRITE])
-                jobs.append(self._write_job(s, [x for x in items if x[0].id in part]))
+                jobs += [self._write_job(s, g) for g in self._fitting(s, [x for x in items if x[0].id in part])]
         return jobs
+
+    def _write_input(self, section: Section, items: list[tuple[Rule, dict]]) -> tuple[list[str], list[str], dict]:
+        rules = list({r.id: r for r, _t in items}.values())
+        entries = [{**r.payload(), "targets": [{"subject": t.get("subject"), "refs": self._refs(t)} for q, t in items if q.id == r.id]}
+                   for r in rules]
+        return ([x for _r, t in items for x in self._refs(t)], [str(b) for _r, t in items for b in t.get("blocks") or []] + section.block_ids,
+                {"section": f"{section.number} {section.title}", "general_style": self.style, "rules": entries})
+
+    def _fitting(self, section: Section, items: list[tuple[Rule, dict]]) -> list[list[tuple[Rule, dict]]]:
+        """Parçaların tam datasheet bilgisi tek isteğe sığmıyorsa kurallar, sonra hedefler bölünür."""
+        refs, blocks, extra = self._write_input(section, items)
+        ids = list(dict.fromkeys(r.id for r, _t in items))
+        if len(items) < 2 or self._fits([self._context(refs, blocks, 0), extra]):
+            return [items]
+        half = set(ids[:len(ids) // 2])
+        a, b = ([x for x in items if x[0].id in half], [x for x in items if x[0].id not in half]) if half else (
+            items[:len(items) // 2], items[len(items) // 2:])
+        return self._fitting(section, a) + self._fitting(section, b)
 
     def _write_job(self, section: Section, items: list[tuple[Rule, dict]]) -> _Job:
         rules = list({r.id: r for r, _t in items}.values())
 
         def run():
-            entries = [{**r.payload(), "targets": [{"subject": t.get("subject"), "refs": self._refs(t)}
-                                                   for q, t in items if q.id == r.id]} for r in rules]
-            refs = [x for _r, t in items for x in self._refs(t)]
-            blocks = [str(b) for _r, t in items for b in t.get("blocks") or []] + section.block_ids
-            extra = {"section": f"{section.number} {section.title}", "general_style": self.style, "rules": entries}
+            refs, blocks, extra = self._write_input(section, items)
             data = self._detail(refs, blocks, extra)
             told = pool_of(" ".join(f"{r.example.guidance} {r.example.info}" for r in rules))
             pool = pool_of(json.dumps(data, ensure_ascii=False)) | (told - self.example_values)
@@ -458,8 +536,7 @@ class Writer:
             out["pins"] = [pin_line(p) for p in pins]
         if level == 0:
             ds = f.datasheets.get(str(c.get("mpn")))
-            out["datasheet"] = {k: v[:400] for k, v in f.sheet(ref).items() if k not in out["specs"] and not k.startswith("Pin ")
-                                and re.search(r"\d", v)} if c.get("category") != "passive" else None
+            out["datasheet"] = {k: v[:400] for k, v in f.sheet(ref).items() if k not in out["specs"] and not k.startswith("Pin ")} if c.get("category") != "passive" else None
             out["purpose"] = str((ds.purpose if ds else None) or c.get("datasheet_purpose") or "")[:1500]
             out["expected_operation"] = c.get("expected_operation")
             out["circuit"] = [{k: x.get(k) for k in ("configuration", "gain", "gain_unit", "gain_expression")}
@@ -494,25 +571,46 @@ class Writer:
                                                                       f.parts[p].get("role")) if x) for p in dict.fromkeys(others)],
                 "net_connections": {n: [f"{r}.{p}" for r, p in f.net_pins[n]][:15] for n in sorted(nets) if n not in f.rails},
                 "resistors": {n: r[:4] for n in sorted(signals) if n not in f.rails and (r := f.resistors(n))},
+                "clock_parts": f.timing_parts(signals),
                 "external_nets": {n: f.external[n][:3] for n in sorted(nets) if n in f.external}}
 
     def _neighbours(self, blocks: list[str], level: int) -> list[str]:
         """Bloğun arayüzünü öbür ucundan süren entegrelerin o arayüzle ilgili datasheet satırları (USB hızı işlemcinin verisindedir)."""
-        f, own = self.facts, {str(c) for b in self.board.blocks if str(b.get("block_id")) in blocks for c in b.get("components") or []}
+        f = self.facts
         names = {block_interface(b) for b in self.board.blocks if str(b.get("block_id")) in blocks} - {""}
         if level > 2 or not names:
             return []
-        nets = {str(p["net"]) for r in own if r in f.parts for p in f.parts[r].get("pins") or [] if p.get("net")} - f.rails.keys()
-        nets |= {o for n in nets for r, o in f._two_pin.get(n, []) if f.is_short(r) or (f.ohm(r) or 1e9) <= 1000} - f.rails.keys()
         out = []
-        for ref in sorted({r for n in nets for r, _p in f.net_pins.get(n, [])} - own, key=natural):
-            if f.parts[ref].get("category") == "ic":
-                rows = [f"{k}: {v}" for k, v in f.specs(ref).items()
-                        if names & {interface_name(w) for w in re.findall(r"[A-Za-z0-9\-]+", f"{k} {v}") if w[:1].isupper()}]
-                out += [f"{ref} {f.parts[ref].get('mpn') or ''}: {'; '.join(rows)}"] if rows else []
+        for ref in self._across(blocks)[0]:
+            rows = [f"{k}: {v}" for k, v in f.specs(ref).items()
+                    if names & {interface_name(w) for w in re.findall(r"[A-Za-z0-9\-]+", f"{k} {v}") if w[:1].isupper()}]
+            out += [f"{ref} {f.parts[ref].get('mpn') or ''}: {'; '.join(rows)}"] if rows else []
         return out
 
-    def _detail(self, refs: list[str], blocks: list[str], extra) -> dict:
+    def _across(self, blocks: list[str]) -> tuple[list[str], set[str]]:
+        """Bloğun sinyal hatlarının öbür ucundaki (başka bloktaki) entegreler ve bu hatlar."""
+        f, own = self.facts, {str(c) for b in self.board.blocks if str(b.get("block_id")) in blocks for c in b.get("components") or []}
+        nets = {str(p["net"]) for r in own if r in f.parts for p in f.parts[r].get("pins") or [] if p.get("net")} - f.rails.keys()
+        nets |= {o for n in nets for r, o in f._two_pin.get(n, []) if f.is_short(r) or (f.ohm(r) or 1e9) <= 1000}
+        nets -= f.rails.keys() | f.grounds
+        refs = {r for n in nets for r, _p in f.net_pins.get(n, [])} - own
+        return [r for r in sorted(refs, key=natural) if f.parts[r].get("category") == "ic"], nets
+
+    def _related(self, data: dict, refs: list[str], blocks: list[str], level: int, extra) -> dict[str, dict[str, str]]:
+        """Maddenin parçasıyla birlikte çalışan parçaların datasheet'leri: aynı bloktakiler, sonra hattın öbür ucundakiler (onların
+        yalnız bu hatlara bağlı pinleri). Asıl parçanın ayrıntısı kısaldıysa önce o gelir."""
+        f = self.facts
+        direct = list(dict.fromkeys(p for r in refs if (p := r if r in f.parts else r.rpartition(".")[0]) in f.parts))
+        shown = {str(p["ref"]) for p in data["parts"]}
+        own = [str(c) for b in self.board.blocks if str(b.get("block_id")) in blocks for c in b.get("components") or []]
+        across, nets = self._across(blocks)
+        order = [r for r in dict.fromkeys([*(direct if level else []), *(r for r in own if r not in shown), *across])
+                 if r in f.parts and f.parts[r].get("category") in ("ic", "discrete") and not (r in shown and not level)]
+        hidden = {r: {f"Pin {p.get('pin')} {f.pin_name(r, p)}".strip() for p in f.parts[r].get("pins") or [] if p.get("net") not in nets}
+                  for r in across}
+        return self._evidence(order, [data, extra], hidden)
+
+    def _detail(self, refs: list[str], blocks: list[str], extra, related: bool = True) -> dict:
         for level in range(4):
             data = self._context(refs, blocks, level)
             if self._fits([data, extra]):
@@ -522,6 +620,8 @@ class Writer:
             data["other_parts_in_block"] = []
         if level >= 2:
             self.result.notes.append(f"{extra['section']}: veri girdi bütçesine sığmadı, pin ve datasheet ayrıntısı kısaltıldı.")
+        if related and (sheets := self._related(data, refs, blocks, level, extra)):
+            data["related_datasheets"] = sheets
         return data
 
     # --- 3. denetim ----------------------------------------------------------
@@ -646,9 +746,9 @@ class Writer:
                         lambda: [job(part[:half]), job(part[half:])] if half else [])
         return [job(g[i:i + FILL_BATCH]) for g in groups.values() for i in range(0, len(g), FILL_BATCH)]
 
-    def _evidence(self, refs: list[str], extra) -> dict[str, dict[str, str]]:
+    def _evidence(self, refs: list[str], extra, hidden: dict[str, set[str]] | None = None) -> dict[str, dict[str, str]]:
         """Parçaların datasheet bilgisi; sığmazsa önce sayı içermeyen, sonra uzun satırlar kısalır."""
-        full = {r: self.facts.sheet(r) for r in refs}
+        full = {r: {k: v for k, v in self.facts.sheet(r).items() if k not in (hidden or {}).get(r, ())} for r in refs}
         for keep in (lambda v: v[:1500], lambda v: v[:500] if re.search(r"\d", v) else "", lambda v: v[:160] if find_quantities(v) else ""):
             out = {r: x for r, lines in full.items() if (x := {k: t for k, v in lines.items() if (t := keep(v))})}
             if self._fits([out, extra]):
@@ -672,12 +772,12 @@ class Writer:
         refs = [r for r in dict.fromkeys(refs) if r in f.parts and f.parts[r].get("category") in ("ic", "discrete")][:15]
         items = [{"id": f"T{n}", "text": q.text, "basis": q.basis} for n, q in enumerate(part, 1)]
         extra = {"section": f"{section.number} {section.title}", "requirements": items}
-        data = self._detail([*names, *refs[:8]], section.block_ids, extra)
+        data = self._detail([*names, *refs[:8]], section.block_ids, extra, related=False)
         evidence = self._evidence(refs, [data, extra])
         computed = [line for r in refs for line in f.computed(r)]
         given = {**extra, "datasheets": evidence, "computed": computed, "input_data": self.input_data, "board_data": data}
         if not self._fits(given):
-            given["board_data"] = {k: data[k] for k in ("rails", "resistors", "connected_parts") if k in data}
+            given["board_data"] = {k: data[k] for k in ("rails", "resistors", "connected_parts", "clock_parts") if k in data}
         pool = pool_of(json.dumps(given | {"requirements": []}, ensure_ascii=False)) | pool_of(" ".join(q.text for q in part))
         derived = " ".join(computed + [x for lines in self.input_data.values() for x in lines])
 
