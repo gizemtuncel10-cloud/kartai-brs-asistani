@@ -87,6 +87,8 @@ class MainWindow(QMainWindow):
         self.step_list.currentRowChanged.connect(self._on_step_changed)
         self.settings_page.config_saved.connect(self.write_page.refresh)
         self.settings_page.config_saved.connect(self.check_page.refresh)
+        self.write_page.written.connect(self.output_page.auto_save)
+        self.output_page.saved.connect(self.write_page.show_saved)
         self.state.save_failed.connect(lambda m: self.statusBar().showMessage(m, 10000))
         self.step_list.setCurrentRow(0)
         self.statusBar().showMessage("Hazır. Veri yalnız Ayarlar'da girdiğiniz sunucuya gönderilir.")

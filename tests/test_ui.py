@@ -123,7 +123,7 @@ class FakeClient:
         return ChatResult(json.dumps(a), "stop", 10, 10, "m", 0.0, 100)
 
 
-def test_write_with_model_and_restore_draft(window, monkeypatch):
+def test_write_with_model_and_restore_draft(window, tmp_path):
     w, wp = window, window.write_page
     assert not wp.write.isEnabled()
     w.config.model.api_url, w.config.model.model_name = "https://x", "m"
@@ -134,6 +134,8 @@ def test_write_with_model_and_restore_draft(window, monkeypatch):
     assert not w.outline_page.isEnabled() and not w.input_page.analysis.button.isEnabled()
     wait(lambda: not wp.running)
     assert w.outline_page.isEnabled() and "1 yazıldı" in wp.status.text() and wp.rules.item(0, 2).text() == "Yazıldı"
+    wait(lambda: "Yazıldı:" in wp.status.text())                  # dosyalar kendiliğinden, varsayılan klasöre
+    assert sorted(p.suffix for p in (tmp_path / "belgeler" / "KartAI BRS").iterdir()) == [".docx", ".xlsx"]
     q = next(q for q in w.state.requirements if q.rule)
     assert q.section == "Power Interface Requirements" and "TBD" in q.flag
     row = w.state.requirements.index(q)
@@ -148,7 +150,7 @@ def test_write_with_model_and_restore_draft(window, monkeypatch):
     again.close()
 
 
-def test_write_error_is_shown(window):
+def test_write_error_is_shown(window, tmp_path):
     from kartai_brs.llm.client import LLMError
 
     class Broken(FakeClient):
@@ -161,13 +163,14 @@ def test_write_error_is_shown(window):
     wp.write.click()
     wait(lambda: not wp.running)
     assert "Yetki hatası" in wp.status.text() and wp.write.isEnabled() and not w.state.requirements
+    assert not (tmp_path / "belgeler").exists()
 
 
 def test_output_writes_files(window, tmp_path):
     w, op = window, window.output_page
     assert not op.button.isEnabled()
     w.write_page.tables.click()
-    assert not op.button.isEnabled() and "klasörünü seçin" in op.status.text()
+    assert op.button.isEnabled() and op.folder.text().endswith("KartAI BRS")
     out = tmp_path / "out"
     out.mkdir()
     op.folder.setText(str(out))

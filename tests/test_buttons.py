@@ -222,6 +222,7 @@ def test_every_button_and_file_dialog(server, files, monkeypatch):
         click(wp.write)
         wait(lambda: not wp.running)
         assert "1 yazıldı" in wp.status.text(), wp.status.text()
+        wait(lambda: "Yazıldı:" in wp.status.text())                   # otomatik kayıt
         assert server.keys == {"Bearer anahtar-1"}
         click(w.next_button)
 
@@ -290,8 +291,9 @@ def test_every_button_and_file_dialog(server, files, monkeypatch):
         click(cp.start_button)
         wait(lambda: not cp.running)
         assert cp.status.text().startswith("1 madde:") and cp.result.items[0].checked, cp.status.text()
+        assert "Rapor kaydedildi" in cp.status.text() and len(list(out.glob("*Gozden*"))) == 1, cp.status.text()
         dialog(cp.save, choose(out))
-        assert "Rapor yazıldı" in cp.status.text() and len(list(out.glob("*Gozden*"))) == 1
+        assert "Rapor yazıldı" in cp.status.text() and len(list(out.glob("*Gozden*"))) == 2
         cp.source.setCurrentIndex(cp.source.findData("app"))
         assert cp.table.rowCount() == sum(1 for q in w.state.requirements if q.kind == "Requirement" and not q.table)
         click(w.back_button)

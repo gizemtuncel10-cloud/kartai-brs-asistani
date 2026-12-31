@@ -25,6 +25,7 @@ def pytest_sessionfinish(session, exitstatus):
 def _isolated(tmp_path, monkeypatch):
     """Testler kullanıcının ayarına ve anahtar deposuna dokunmaz."""
     from kartai_brs import keystore
+    monkeypatch.setattr("kartai_brs.ui.state._documents", lambda: str(tmp_path / "belgeler"))
     monkeypatch.setenv("KARTAI_BRS_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setattr(keystore, "_keyring", lambda: None)
     monkeypatch.setattr(keystore, "_protect", lambda data: None)

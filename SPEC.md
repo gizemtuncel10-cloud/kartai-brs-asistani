@@ -60,6 +60,8 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 
 ## Çıktı (`export.py`)
 - Excel ve Word aynı satır listesinden üretilir. Dosya adı `<kart>_BRS_<tarih_saat>`; var olan dosyanın üzerine yazılmaz.
+- Otomatik kayıt (kullanıcı kararı, 2026-12-31): yazım bitince seçili biçimler, gözden geçirme bitince raporu çıktı klasörüne kaydedilir.
+  Klasör seçilmemişse Belgeler'de "KartAI BRS" açılır. Başarısız iş varsa ve "Hızlı kontrol"de otomatik kayıt yapılmaz.
 - Çıkarılmayan her madde yazılır; onaylanmayan Excel'de Status "Draft", Word'de "(Draft)" / "(Taslak)" işaretlidir.
 - Madde no `BRS-001`… belge sırasıyla; çıkarılan madde de numara tüketir, kalanların numarası kaymaz.
 - Excel: başlıklar da satırdır (ExportType "Heading"). Notes: dayanak, kural satırı, onaysızsa kontrol nedeni. Tablolar

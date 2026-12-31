@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
@@ -14,7 +14,7 @@ from ...diagram import build_diagram, render_png
 from ...export import Figure, build_document, export, unplaced
 from ...requirements import APPROVED, REJECTED
 from .. import theme
-from ..state import AppState
+from ..state import AppState, default_output_dir, ready_folder
 from ..widgets import PageHeader, set_status, status_label
 from ..workers import BackgroundTask
 
@@ -41,14 +41,19 @@ class DiagramDialog(QDialog):
 
 
 class OutputPage(QWidget):
+    saved = Signal(str, bool)                # yazım bitince yapılan otomatik kaydın sonucu
+
     def __init__(self, config: AppConfig, state: AppState) -> None:
         super().__init__()
         self.config, self.state = config, state
+        config.output_dir = config.output_dir or str(default_output_dir())
+        self._auto = False
         self._task = None
         self._writing = False                # Yazım ya da Gözden Geçirme çalışıyor
         lay = QVBoxLayout(self)
         lay.addWidget(PageHeader("Çıktı", "Çıkarılmamış maddeler BRS başlıklarının altında dosyaya yazılır; onaylanmayanlar "
-                                 "taslak olarak işaretlenir. Var olan dosyanın üzerine yazılmaz."))
+                                 "taslak olarak işaretlenir. Yazım bitince dosyalar kendiliğinden kaydedilir; "
+                                 "İnceleme'de değişiklik yaptıysanız buradan yeniden yazın. Var olan dosyanın üzerine yazılmaz."))
         box = QGroupBox("Dosyalar")
         inner = QVBoxLayout(box)
         self.excel = QCheckBox("Excel: şablondaki 17 sütunla")
@@ -71,7 +76,7 @@ class OutputPage(QWidget):
         self.button = theme.mark(QPushButton("BRS dosyalarını yaz"))
         self.button.clicked.connect(lambda: self.start())
         self.open_button = QPushButton("Klasörü aç")
-        self.open_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self.config.output_dir)))
+        self.open_button.clicked.connect(lambda: self._open_folder())
         line = QHBoxLayout()
         line.addWidget(self.button)
         line.addWidget(self.open_button)
@@ -119,6 +124,21 @@ class OutputPage(QWidget):
         self.open_button.setEnabled(bool(self.folder.text()))
         self.diagram_button.setEnabled(self.state.board is not None and self._task is None)
 
+    def auto_save(self) -> None:
+        """Yazım bitince seçili biçimleri çıktı klasörüne kaydeder."""
+        self.refresh()
+        if self.button.isEnabled():
+            self._auto = True
+            self.start()
+        else:
+            self.saved.emit("Dosya kaydedilmedi; Çıktı ekranını kontrol edin.", False)
+
+    def _open_folder(self) -> None:
+        try:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(ready_folder(self.config.output_dir)))
+        except OSError as exc:
+            set_status(self.result, f"Klasör açılamadı: {exc}", False)
+
     def start(self) -> None:
         if self._task is not None or self.state.board is None:
             return
@@ -128,7 +148,7 @@ class OutputPage(QWidget):
 
         def work(_report, token):
             doc = build_document(board.name, outline, reqs, lang, _figure(board, outline, lang))
-            return export(doc, folder, excel, word, cancelled=lambda: token.cancelled)
+            return export(doc, ready_folder(folder), excel, word, cancelled=lambda: token.cancelled)
         task = self._task = BackgroundTask(work)
         task.signals.finished.connect(lambda paths: self._end("Yazıldı: " + ", ".join(p.name for p in paths), True))
         task.signals.failed.connect(lambda m: self._end("Dosyalar yazılamadı: " + m.split(": ", 1)[-1], False))
@@ -157,6 +177,9 @@ class OutputPage(QWidget):
         self._task = None
         set_status(self.result, text, ok)
         self.refresh()
+        if self._auto:
+            self._auto = False
+            self.saved.emit(f"{text} ({self.config.output_dir})" if ok else text, bool(ok))
 
     def _pick(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Çıktı klasörü", self.config.output_dir)

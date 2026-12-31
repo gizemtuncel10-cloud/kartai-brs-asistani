@@ -1,7 +1,9 @@
 """Ekranlar arasında paylaşılan durum."""
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QStandardPaths, QTimer, Signal
 
 from ..board import Board, DatasheetScan
 from ..checks import CheckSheet
@@ -9,6 +11,21 @@ from ..draft import load_draft, save_draft
 from ..examples import ExampleSheet
 from ..outline import Section, build_outline
 from ..requirements import Requirement
+
+
+def _documents() -> str:
+    return QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation) or str(Path.home())
+
+
+def default_output_dir() -> Path:
+    return Path(_documents()) / "KartAI BRS"
+
+
+def ready_folder(folder: str) -> str:
+    """Varsayılan çıktı klasörü ilk kayıtta açılır; kullanıcının seçtiği klasör silinmişse yeniden oluşturulmaz."""
+    if Path(folder) == default_output_dir():
+        Path(folder).mkdir(parents=True, exist_ok=True)
+    return folder
 
 
 class AppState(QObject):

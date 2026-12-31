@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import shutil
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QGroupBox, QHBoxLayout, QHeaderView, QMessageBox, QPlainTextEdit, QProgressBar,
     QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
@@ -23,6 +24,8 @@ RESULTS = {"written": ("Yazıldı", "success"), "skipped": ("Yazılmadı", "fain
 
 
 class WritePage(QWidget):
+    written = Signal()                       # yazım eksiksiz bitti: dosyalar kaydedilebilir
+
     def __init__(self, config: AppConfig, state: AppState) -> None:
         super().__init__()
         self.config, self.state = config, state
@@ -197,8 +200,14 @@ class WritePage(QWidget):
         if r.uncovered:
             text += f" {r.uncovered} konnektör hattı hiçbir maddede geçmiyor (Günlük)."
         if r.failures:
-            text += " Bazı işler başarısız (Günlük); 'Maddeleri yaz / devam et' yalnız onları yeniden sorar."
+            text += " Bazı işler başarısız (Günlük); 'Maddeleri yaz / devam et' yalnız onları yeniden sorar. Yazım eksik olduğu için dosya kaydedilmedi."
         self._end(text, not r.failures)
+        if r.requirements and not r.failures:
+            self.written.emit()
+
+    def show_saved(self, text: str, ok: bool) -> None:
+        if not self.running:
+            set_status(self.status, f"{self.status.text()} {text}", ok)
 
     def _fill_rules(self) -> None:
         self.rules.setRowCount(len(self._results))

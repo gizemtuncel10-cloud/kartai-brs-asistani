@@ -18,7 +18,7 @@ from ...export import export_review
 from ...llm.client import LLMClient
 from ...reviewer import ERROR, INFO, SEVERITY, WARNING, Reviewer, ReviewResult, document_from_requirements
 from .. import theme
-from ..state import AppState
+from ..state import AppState, ready_folder
 from ..widgets import PageHeader, set_status, status_label
 from ..workers import BackgroundTask
 from .input_page import _PathRow
@@ -76,7 +76,7 @@ class CheckPage(QWidget):
         self.stop_button.clicked.connect(lambda: self.stop())
         self.fresh = QCheckBox("Baştan kontrol et")
         self.fresh.setToolTip("Kayıtlı model cevaplarını kullanmaz")
-        self.save = QPushButton("Excel raporu kaydet…")
+        self.save = QPushButton("Raporu başka klasöre kaydet…")
         self.save.clicked.connect(lambda: self._save_report())
         for w in (self.start_button, self.quick, self.stop_button, self.fresh, self.save):
             row.addWidget(w)
@@ -246,9 +246,21 @@ class CheckPage(QWidget):
         client = self.client_factory(m, keystore.get_api_key(m.model_id)[0]) if model else None
         self.source_name = Path(self.config.review_brs_file).stem if self.source.currentData() == "file" else (board.name if board else "BRS")
 
+        name, folder = self.source_name, self.config.output_dir
+
         def work(report, token):
-            return Reviewer(doc, sheet, board, sheets, client, design, cache_dir=cache, log=task.emit_event,
+            r = Reviewer(doc, sheet, board, sheets, client, design, cache_dir=cache, log=task.emit_event,
                             progress=lambda done, total: report(done, total, ""), cancelled=lambda: token.cancelled).run(model)
+            self._saved = "", True
+            if model and not token.cancelled:                     # hızlı kontrolde rapor yalnız düğmeyle kaydedilir
+                if r.failures:
+                    self._saved = "Kontrol eksik olduğu için rapor kaydedilmedi.", False
+                else:
+                    try:
+                        self._saved = f"Rapor kaydedildi: {export_review(r, name, ready_folder(folder)).name} ({folder})", True
+                    except OSError as exc:
+                        self._saved = f"Rapor kaydedilemedi: {exc}", False
+            return r
         task = self._task = BackgroundTask(work)
         task.signals.progress.connect(self._progress)
         task.signals.event.connect(self.log.appendPlainText)
@@ -295,7 +307,9 @@ class CheckPage(QWidget):
             text += " Yalnız kod kontrolü yapıldı."
         if r.failures:
             text += " Bazı işler başarısız (Günlük); yeniden başlatınca yalnız onlar sorulur."
-        self._end(text, False if r.failures else None if n[ERROR] else True)
+        note, saved = self._saved
+        text += f" {note}" if note else ""
+        self._end(text, False if r.failures or not saved else None if n[ERROR] else True)
 
     # --- sonuç --------------------------------------------------------------------
     def _fill(self, r: ReviewResult) -> None:
