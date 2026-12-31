@@ -92,7 +92,8 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 - Her maddeye en çok 5 kural eşlenir (kullanıcı onayı); hangi Excel satırlarına göre kontrol edildiği ekranda ve raporda görünür.
 - Kod kontrolleri modelsiz de çalışır ("Hızlı kontrol"). Maddeye eşlenmeyen ama kartta karşılığı olan kural "eksik gereksinim
   olabilir" diye, hiçbir maddede geçmeyen konnektör hatları ayrıca listelenir.
-- BRS değiştirilmez; önerilen metin özgün maddede olmayan değer içeremez (TBD). Sonuç Excel raporuna yazılır.
+- BRS değiştirilmez; önerilen metin özgün maddede olmayan değer içeremez (TBD). Sonuç Excel raporuna yazılır; her madde tek
+  satırdır, bulguları aynı hücrede numaralıdır (kullanıcı isteği). Toprak hatları (şasi dahil) konnektör pinleriyle modele verilir.
 
 ## Açık sorular
 - Kural Excel'inin son sütununun tam adı ve dışa aktarılan HTML BRS'nin düzeni nedir? (genel düzenler tanınıyor)

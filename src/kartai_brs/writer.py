@@ -263,6 +263,7 @@ class Writer:
                     controls.append(f"{p.get('pin')} ({p.get('name')}) net {p.get('net')}, durum {p.get('state')}"
                                     + (f", konnektör {', '.join(ext[:3])}" if ext else ", konnektöre çıkmıyor"))
         out = {"board": self.board.name, "blocks": blocks, "rails": f.rail_facts(),
+               "grounds": f.ground_facts(),
                "external_nets": {n: v[:3] for n, v in sorted(f.external.items(), key=lambda x: natural(x[0]))},
                "control_pins": controls, "input_data": self.input_data,
                "computed": [line for ref in f.parts for line in f.computed(ref)]}
@@ -572,6 +573,7 @@ class Writer:
                 "net_connections": {n: [f"{r}.{p}" for r, p in f.net_pins[n]][:15] for n in sorted(nets) if n not in f.rails},
                 "resistors": {n: r[:4] for n in sorted(signals) if n not in f.rails and (r := f.resistors(n))},
                 "clock_parts": f.timing_parts(signals),
+                "grounds": f.ground_facts(),
                 "external_nets": {n: f.external[n][:3] for n in sorted(nets) if n in f.external}}
 
     def _neighbours(self, blocks: list[str], level: int) -> list[str]:

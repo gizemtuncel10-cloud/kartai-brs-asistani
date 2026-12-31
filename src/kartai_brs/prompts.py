@@ -1,6 +1,6 @@
 """Modele giden istemler. Talimatlar İngilizce; BRS metni seçilen dilde, açıklamalar Türkçe istenir."""
 
-PROMPT_VERSION = 7
+PROMPT_VERSION = 8
 
 ROLE = ("You are a senior electronics systems engineer writing the Board Requirements Specification (BRS) of one "
         "circuit board. All board data was extracted from the netlist and datasheets by code: connections, connector "
@@ -142,7 +142,7 @@ TASK: check each requirement against its rules.
 - "verification_method" and "verification_criteria" tell how the requirement must be verified. Compare them only with the
   "method" and "criteria" given for the requirement; when these are not given, report nothing about verification.
 - "signals", when given, are facts from the netlist: whether a net of the requirement reaches a board connector. Use them for
-  points that depend on access from outside.
+  points that depend on access from outside. A net named there is a precise name: do not call it ambiguous.
 - Also report, without a rule: not testable, ambiguous, more than one requirement in one sentence, missing condition or limit.
 - "problem": one short Turkish sentence naming exactly what is missing or wrong. No finding for a correct requirement.
 - "severity": "error" (must be corrected), "warning" (should be checked), "info" (optional improvement).
@@ -162,6 +162,8 @@ exact. "design_checks" (BRS Check Design, often Turkish) tells what to compare f
 - "mismatch": the data contradicts the requirement. Name both values in "reason".
 - "not_verifiable": the data does not decide it (times, software behaviour, missing datasheet value). Do not guess.
 - Datasheet limits belong to the part; consider series resistors, shared rails and the other parts on the same net.
+- "grounds" lists every ground net with its connector pins and the parts that tie it to another ground. Use it for grounding,
+  chassis and bonding requirements.
 - "basis": existing PART, PART.PIN or net names from the data that you used; required for compliant and mismatch.
 - "reason": one Turkish sentence.
 Return {"items": [{"id": "M1", "status": "compliant", "basis": ["U1"], "reason": "..."}]} with every given requirement exactly once."""

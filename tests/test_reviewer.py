@@ -77,7 +77,8 @@ def test_review_with_board(tmp_path, power_doc):  # noqa: F811
     assert design["requirements"][0]["design_checks"][0]["rule"] == "R2" and "U1" in {p["ref"] for p in design["board_data"]["parts"]}
     book = load_workbook(BytesIO(review_bytes(r, "kart.html")))
     rows = list(book["Maddeler"].iter_rows(min_row=2, values_only=True))
-    assert rows[0][:7] == ("A-1", "3.2 Power Generation", TEXTS[0], "Hata", "Kural", "Tolerans yok.", "2") and rows[0][9].endswith("TBD.") and rows[0][10] == "2"
+    assert rows[0][:7] == ("A-1", "3.2 Power Generation", TEXTS[0], "Hata", "Kural, Tasarım", rows[0][5], "2") and rows[0][9].endswith("TBD.") and rows[0][10] == "2"
+    assert len(rows) == len(TEXTS) and rows[0][5].startswith("1) Hata: Tolerans yok.\n2) Hata: ")          # madde başına tek satır
     assert book.sheetnames == ["Maddeler", "Belge", "Özet"]
 
 
@@ -144,3 +145,17 @@ def test_datasheets_are_used_without_a_net_name_and_for_missing_rules(tmp_path, 
     data = next(p for s, p, _m in client.seen if "compare each" in s)["board_data"]
     assert next(p for p in data["parts"] if p["ref"] == "U4")["specs"]["Veri hızı"] == "5 Mbit/s"
     assert r.items[0].design == "compliant" and [f.rule for f in r.document if "Eksik gereksinim" in f.problem] == ["R3"]
+
+
+def test_ground_nets_reach_the_model(tmp_path, power_doc):  # noqa: F811
+    """Şasi toprağı hattı netlistte varken modele "yok" gibi görünmemeli."""
+    power_doc["verified_rails"].append({"net": "CHASSIS_GND", "type": "ground", "nominal_voltage": 0})
+    power_doc["components"] += [part("J9", "connector", ["CHASSIS_GND"], description="PWR_CONN_A"), part("C9", "passive", ["CHASSIS_GND", "GND"], value="10nF")]
+    client = Client()
+    d = doc("The board shall connect the chassis (CHASSIS_GND) to PWR_CONN_A.")
+    r = Reviewer(d, SHEET, Board(tmp_path / "b.json", power_doc), {}, client, sleep=lambda _s: None).run()
+    seen = {k: p for s, p, _m in client.seen for k in ("check each", "compare each") if k in s}
+    assert seen["check each"]["signals"]["CHASSIS_GND"]["connector_pins"] == ["J9.1"]
+    assert seen["compare each"]["board_data"]["grounds"]["CHASSIS_GND"]["links_to_other_grounds"] == ["C9 10nF -> GND"]
+    assert not any("bulunamadı" in f.problem for f in r.items[0].findings)
+    assert any("CHASSIS_GND" in p.get("grounds", {}) for s, p, _m in client.seen if "decide which" in s)        # yazım kuralları da görür

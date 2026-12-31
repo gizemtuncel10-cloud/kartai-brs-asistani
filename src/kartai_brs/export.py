@@ -383,7 +383,7 @@ def _write_new(folder: Path, stem: str, suffix: str, data: bytes) -> Path:
 
 
 def review_bytes(result, source: str) -> bytes:
-    """Gözden geçirme raporu: her bulgu bir satır. İncelenen BRS'nin kendisi değişmez."""
+    """Gözden geçirme raporu: her madde tek satır, bulguları aynı hücrede (kullanıcı isteği). İncelenen BRS'nin kendisi değişmez."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -413,14 +413,20 @@ def review_bytes(result, source: str) -> bytes:
     for r in result.items:
         base = [r.item.id, r.item.section, r.item.text]
         used = ", ".join(q[1:] for q in r.rules)
-        for n, f in enumerate(r.findings):
-            rows.append([*base, SEVERITY[f.severity], f.kind, f.problem, f.rule[1:], result.topics.get(f.rule, ""), f.basis,
-                         r.suggestion if n == 0 else "", used])
+        if r.findings:
+            many = len(r.findings) > 1
+
+            def joined(values, sep=", "):
+                return sep.join(dict.fromkeys(v for v in values if v))
+            text = "\n".join(f"{n}) {SEVERITY[f.severity]}: {f.problem}" if many else f.problem for n, f in enumerate(r.findings, 1))
+            rows.append([*base, SEVERITY[r.severity], joined(f.kind for f in r.findings), text, joined(f.rule[1:] for f in r.findings),
+                         joined((result.topics.get(f.rule, "") for f in r.findings), "\n"),
+                         joined(b for f in r.findings for b in f.basis.split(", ")), r.suggestion, used])
         if not r.findings:
             rows.append([*base, "Uygun" if r.checked else "Yalnız kod kontrolü", "", "", "", "", "", r.suggestion, used])
     sheet(book.active, "Maddeler", ["Madde No", "Bölüm", "Madde", "Sonuç", "Tür", "Bulgu", "Kural satırı", "Kural konusu", "Dayanak", "Önerilen metin",
                                       "Kontrol edilen Excel satırları"],
-          [13, 24, 60, 11, 10, 55, 9, 24, 22, 60, 18], rows, 4)
+          [13, 24, 60, 11, 12, 75, 9, 24, 22, 60, 18], rows, 4)
     sheet(book.create_sheet(), "Belge", ["Sonuç", "Bulgu", "Kural satırı", "Dayanak"], [11, 110, 12, 40],
           [[SEVERITY[f.severity], f.problem, f.rule[1:], f.basis] for f in result.document], 1)
     count = {s: sum(1 for r in result.items if r.severity == s) for s in SEVERITY}

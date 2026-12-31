@@ -172,6 +172,17 @@ class BoardFacts:
                 out.append(f"{ref} {fmt(value, 'Ω')}{f' ± {tol:g} %' if tol else ''} {kind}, {other}")
         return out
 
+    def ground_facts(self) -> dict[str, dict]:
+        """Toprak hatları: konnektör pinleri ve başka toprağa bağlayan parçalar (şasi - sinyal toprağı)."""
+        out = {}
+        for net in sorted(self.grounds & self.nets, key=natural):
+            pins = [f"{r}.{p}" for r, p in self.net_pins[net] if self.parts[r].get("category") == "connector"]
+            links = [" ".join(str(x) for x in (r, self.parts[r].get("value"), "->", o) if x)
+                     for r, o in self._two_pin.get(net, []) if o in self.grounds and o != net and self.parts[r].get("populated", True)]
+            out[net] = {"connector_pins": pins[:12], "connector_pin_count": len(pins), "pin_count": len(self.net_pins[net]),
+                        **({"links_to_other_grounds": links[:12]} if links else {})}
+        return out
+
     def timing_parts(self, nets) -> list[str]:
         """Bu hatlardaki kristal ve rezonatörler (frekans, ppm)."""
         out = {}

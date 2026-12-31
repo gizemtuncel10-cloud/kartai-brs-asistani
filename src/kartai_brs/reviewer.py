@@ -93,6 +93,7 @@ class Reviewer(Writer):
         self.by_id = {f"M{n}": r for n, r in enumerate(self.review.items, 1)}
         self.rule = {r.id: r for r in self.rules}
         self.failed_ids: set[str] = set()
+        self._part_texts: str | None = None
 
     # --- çalıştırma --------------------------------------------------------
     def run(self, model: bool = True) -> ReviewResult:
@@ -179,7 +180,10 @@ class Reviewer(Writer):
             if not all(any(re.match(rf"{re.escape(name)}{i}(?!\d)", n) for n in self.net_names) for i in (int(a), int(b))):
                 r.findings.append(Finding("Tasarım", WARNING, f"Sinyal aralığı kartta bulunamadı: {name}[{a}:{b}]"))
         signals = {w for w in re.findall(r"(?<![\w\-$/])[A-Z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+(?![\w\[])", text)}
-        unknown = sorted(w for w in signals if w not in self.net_names and w not in self.board.name
+        if signals and self._part_texts is None:                  # parça ya da konnektör adı da olabilir
+            self._part_texts = json.dumps([self.board.blocks, [{k: v for k, v in c.items() if k != "pins"} for c in self.board.components]],
+                                          ensure_ascii=False)
+        unknown = sorted(w for w in signals if w not in self.net_names and w not in self.board.name and w not in self._part_texts
                          and not any(n.startswith(w) for n in self.net_names))
         if unknown:
             r.findings.append(Finding("Tasarım", WARNING, f"Kartta bu adla bulunamadı: {', '.join(unknown[:6])}"))
@@ -249,6 +253,8 @@ class Reviewer(Writer):
             rails = {r["net"]: r["role"] for r in self.facts.rail_facts()}
             nets = list(dict.fromkeys(n for i in part for n in self._refs_in(self.by_id[i].item.text) if n in self.facts.nets))
             payload["signals"] = {n: {"connector_pins": self.facts.external.get(n, [])[:4], **({"role": rails[n]} if n in rails else {})} for n in nets}
+            text = " ".join(self.by_id[i].item.text for i in part)
+            payload["signals"] |= {n: {**g, "role": "ground"} for n, g in self.facts.ground_facts().items() if n in self.limits._nets_in(text)}
         others = [{"id": i, "text": r.item.text} for i, r in self.by_id.items() if r.item.section == section and i not in part]
         while others and not self._fits([payload, others]):
             others = others[:len(others) // 2]
