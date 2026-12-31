@@ -1,6 +1,6 @@
 """Modele giden istemler. Talimatlar İngilizce; BRS metni seçilen dilde, açıklamalar Türkçe istenir."""
 
-PROMPT_VERSION = 6
+PROMPT_VERSION = 7
 
 ROLE = ("You are a senior electronics systems engineer writing the Board Requirements Specification (BRS) of one "
         "circuit board. All board data was extracted from the netlist and datasheets by code: connections, connector "
@@ -155,6 +155,9 @@ REVIEW_DESIGN = REVIEW_ROLE + """
 
 TASK: compare each requirement with the actual design. The board data was extracted from the netlist and datasheets by code and is
 exact. "design_checks" (BRS Check Design, often Turkish) tells what to compare for that kind of requirement.
+- Judge with the schematic analysis and the datasheets TOGETHER: the netlist, resistors and "computed" lines show how the part is
+  used on this board; "specs", "datasheet", pin texts and "related_datasheets" show what the parts can do. Example: a protection
+  level follows from the datasheet threshold and the divider on the board. Look in both before answering "not_verifiable".
 - "compliant": the data shows that the design meets the requirement (values, tolerance, current capability, signals, connectors).
 - "mismatch": the data contradicts the requirement. Name both values in "reason".
 - "not_verifiable": the data does not decide it (times, software behaviour, missing datasheet value). Do not guess.

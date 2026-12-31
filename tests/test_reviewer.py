@@ -120,3 +120,27 @@ def test_up_to_five_rules_and_small_window_splits_batch(tmp_path):
     assert all(x.rules == ["R2", "R3", "R4", "R5", "R6"] and x.checked for x in r.items) and not r.failures
     parts = {tuple(q["id"] for q in p["requirements"]) for s, p, _m in client.seen if "check each" in s}
     assert sorted(i for ids in parts for i in ids) == ["M1", "M2", "M3"] and len(parts) > 1
+
+
+def test_datasheets_are_used_without_a_net_name_and_for_missing_rules(tmp_path, power_doc):  # noqa: F811
+    can = next(c for c in power_doc["components"] if c["refdes"] == "U4")
+    can["datasheet_specs"] = {"Veri hızı": "5 Mbit/s"}
+    sheet = CheckSheet([CheckRule("CAN", "The board shall support CAN at [RATE].", "", 2, design="* Hız entegreyle uyumlu mu", interface="CAN"),
+                        CheckRule("CAN", "The board shall release the bus after a timeout.", "", 3, interface="CAN")])
+
+    def change(system, payload, a):
+        if "assign to every requirement" in system:
+            return {"items": [{"id": "M1", "rules": ["R2"]}]}
+        if "check each requirement" in system:
+            return {"items": [{"id": "M1", "findings": [], "suggestion": ""}]}
+        if "compare each" in system:
+            return {"items": [{"id": "M1", "status": "compliant", "basis": ["U4"], "reason": "Uyuyor."}]}
+        yes = "U4" in payload.get("datasheets", {})
+        return {"rules": [{"id": r["id"], "applies": "yes" if yes else "no", "reason": "x",
+                           "targets": [{"subject": "CAN", "refs": ["U4"]}] if yes else []} for r in payload["rules"]]}
+    client = Client(change)
+    d = BrsDocument([BrsItem("The board shall support bit rates up to 5 Mbit/s.", "A-1", "9 Diğer")], ["9 Diğer"], columns={"id"})
+    r = Reviewer(d, sheet, Board(tmp_path / "b.json", power_doc), {}, client, sleep=lambda _s: None).run()
+    data = next(p for s, p, _m in client.seen if "compare each" in s)["board_data"]
+    assert next(p for p in data["parts"] if p["ref"] == "U4")["specs"]["Veri hızı"] == "5 Mbit/s"
+    assert r.items[0].design == "compliant" and [f.rule for f in r.document if "Eksik gereksinim" in f.problem] == ["R3"]

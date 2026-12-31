@@ -85,6 +85,8 @@ Rationale, Status, Priority, RiskLvl, Risk, KeyParam, Notes, Links.
 - Yazma ve gözden geçirme aynı Excel'i kullanır, Girdi ekranında bir kez seçilir (kullanıcı kararı). Bölüm ile Sınıflandırma aynı sütun sayılır.
 - Asıl kontrol "BRS Check Requirement" ile yapılır. Kart yüklüyse "BRS Check Design" ile şematik ve datasheet karşılaştırması da
   yapılır (kapatılabilir); model dayanak gösterir, kod dayanağı denetler. Veri yetmiyorsa "doğrulanamadı" denir.
+- Şematik analiz ve datasheet birlikte değerlendirilir (kullanıcı kararı, 2026-12-31): hat adı geçmeyen maddede kuralın arayüzündeki
+  parçalar incelenir, veri sığmıyorsa maddeler bölünür, eksik gereksinim araması da datasheet'lerle ikinci kez yapılır.
 - Her maddeye en çok 5 kural eşlenir (kullanıcı onayı); hangi Excel satırlarına göre kontrol edildiği ekranda ve raporda görünür.
 - Kod kontrolleri modelsiz de çalışır ("Hızlı kontrol"). Maddeye eşlenmeyen ama kartta karşılığı olan kural "eksik gereksinim
   olabilir" diye, hiçbir maddede geçmeyen konnektör hatları ayrıca listelenir.

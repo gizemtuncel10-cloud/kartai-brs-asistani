@@ -156,7 +156,7 @@ class Reviewer(Writer):
             texts.setdefault(key, name)
             if self.has_board:
                 if board_pool is None:
-                    board_pool = pool_of(json.dumps([self.overview(), [self.facts.specs(p) for p in self.facts.parts],
+                    board_pool = pool_of(json.dumps([self.overview(), [[self.facts.sheet(p), self.facts.computed(p)] for p in self.facts.parts],
                                                      [self.facts.resistors(x) for x in self.facts.nets]], ensure_ascii=False))
                 self._board_checks(r, board_pool)
         like = [Requirement(i.section, i.text) for i in doc.items]
@@ -317,7 +317,15 @@ class Reviewer(Writer):
             checks = [{"rule": q, "check": self.rule[q].example.design} for q in self.by_id[i].rules if self.rule[q].example.design]
             items.append({**self._brief(i), **({"design_checks": checks} if checks else {})})
         extra = {"section": self.by_id[part[0]].item.section, "requirements": items}
-        data = self._detail([*refs, *ics[:12]], blocks, extra) if refs or blocks else self._overview_fitting(extra)
+        for i in part:                                            # hat adı geçmeyen madde: kuralının arayüzündeki parçalar
+            if not self._refs_in(self.by_id[i].item.text):
+                ics += [p for q in self.by_id[i].rules for p in self._family_parts(self.rule[q]) if p not in ics]
+        if len(part) > 1 and not self._fits([self._context([*refs, *ics[:12]], blocks, 0), extra]):      # kısaltmak yerine bölünür
+            half = len(part) // 2
+            self._compare(part[:half])
+            self._compare(part[half:])
+            return
+        data = self._detail([*refs, *ics[:12]], blocks, extra) if refs or blocks or ics else self._overview_fitting(extra)
 
         def check(a):
             errors = self._same_ids(a, part)
@@ -357,6 +365,7 @@ class Reviewer(Writer):
         try:
             if self.rules:
                 self._run_jobs(self._match_jobs())
+                self._run_jobs(self._second_look_jobs())
             for r in self.rules:
                 if self.targets.get(r.id):
                     subjects = ", ".join(dict.fromkeys(str(t.get("subject") or "") for t in self.targets[r.id]))
